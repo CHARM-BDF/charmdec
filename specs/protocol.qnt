@@ -1,0 +1,602 @@
+// Multi-turn epistemic ledger protocol specification for CharmDec.
+//
+// Consumes contracts emitted from `core/src/ledger.ts` (`ledger_contracts`)
+// and drives nondeterministic contract oracles for `resolveEffectiveKind`,
+// `computeLocalStatus`, and `propagateClaimStatus` so `lemmascript-quint mutate`
+// can challenge every `//@ ensures` clause against system-wide Safety invariants.
+
+module protocol {
+  import ledger_contracts.* from "./ledger.contracts"
+
+  pure val ALL_TOOL_CLASSES: Set[ToolClass] =
+    Set("observation", "literature", "compute", "unclassified")
+
+  pure val ALL_EVIDENCE_STATUSES: Set[EvidenceStatus] =
+    Set("valid", "empty", "error")
+
+  pure val ALL_CLAIM_KINDS: Set[ClaimKind] =
+    Set("observed", "declared", "derived", "marked")
+
+  pure val ALL_CLAIM_STATUSES: Set[ClaimStatus] =
+    Set("certified", "inferred", "unverified", "premise_failed", "rejected", "superseded", "retracted")
+
+  pure val MAX_EVIDENCE: int = 4
+  pure val MAX_CLAIMS: int = 5
+  pure val MAX_REPAIR_ROUNDS: int = 2
+
+  type PendingCall = {
+    callId: int,
+    toolClass: ToolClass,
+    derivedFrom: List[int],
+  }
+
+  // Pure bottom-up evidence recomputation using contract helpers
+  pure def recomputeEvidenceList(evList: List[EvidenceRecord]): List[EvidenceRecord] =
+    evList.foldl([], (acc, ev) =>
+      val idx = acc.length()
+      if (isEvidenceHealthy(ev) and not(allDerivedInputsHealthy(acc, ev.derivedFrom, idx)))
+        acc.append({ ...ev, status: "retracted" })
+      else
+        acc.append(ev)
+    )
+
+  // Candidate sets governed strictly by the emitted LemmaScript contracts
+  pure def allowedEffectiveKinds(claimedKind: ClaimKind, hasEv: bool, tc: ToolClass): Set[ClaimKind] =
+    ALL_CLAIM_KINDS.filter(k => resolveEffectiveKind_ensures(claimedKind, hasEv, tc, k))
+
+  pure def allowedLocalStatuses(
+    effKind: ClaimKind,
+    evList: List[EvidenceRecord],
+    evId: OptId,
+    anchorOk: bool,
+    pLen: int,
+    retracted: bool,
+    isSup: bool
+  ): Set[ClaimStatus] =
+    ALL_CLAIM_STATUSES.filter(st =>
+      computeLocalStatus_ensures(effKind, evList, evId, anchorOk, pLen, retracted, isSup, st)
+    )
+
+  pure def allowedFinalStatuses(
+    localSt: ClaimStatus,
+    ordered: bool,
+    brokenP: bool,
+    inferredP: bool
+  ): Set[ClaimStatus] =
+    ALL_CLAIM_STATUSES.filter(st =>
+      propagateClaimStatus_ensures(localSt, ordered, brokenP, inferredP, st)
+    )
+
+  // Deterministic selector for non-mutated recomputation of existing claims
+  // (picks any contract-permitted value; unique when contract is complete,
+  // and widens during mutation testing when a clause is dropped)
+  pure def recomputeSingleClaimCandidates(
+    evList: List[EvidenceRecord],
+    acc: List[ClaimRecord],
+    c: ClaimRecord
+  ): Set[ClaimRecord] = {
+    val idx = acc.length()
+    val hasEv = hasEvidenceId(evList, c.evidenceId)
+    val tc = if (hasEv) evList[OptId_id(c.evidenceId)].toolClass else "unclassified"
+    val isSup = OptId_is_present(c.supersededBy)
+    val ordered = allPremiseRefsInOrder(c.premises, idx, acc.length())
+    val brokenP = if (ordered) hasBrokenPremise(acc, c.premises) else false
+    val inferredP = if (ordered) hasInferredPremise(acc, c.premises) else false
+    tuples(
+      allowedEffectiveKinds(c.claimedKind, hasEv, tc),
+      ALL_CLAIM_STATUSES
+    ).filter(pair =>
+      val effKind = pair._1
+      val finalSt = pair._2
+      allowedLocalStatuses(effKind, evList, c.evidenceId, c.anchorVerified, c.premises.length(), c.retracted, isSup)
+        .exists(localSt =>
+          propagateClaimStatus_ensures(localSt, ordered, brokenP, inferredP, finalSt)
+        )
+    ).map(pair => { ...c, effectiveKind: pair._1, status: pair._2 })
+  }
+
+  // Exact bottom-up recomputation using contract-permitted transitions.
+  // Because `recomputeSingleClaimCandidates` is a singleton under the full
+  // contract and expands under mutation, picking from the candidate set
+  // exposes any weakened contract clause in `resolveEffectiveKind`,
+  // `computeLocalStatus`, or `propagateClaimStatus`.
+  pure def pickClaimFromSet(s: Set[ClaimRecord], fallback: ClaimRecord): ClaimRecord =
+    s.fold(fallback, (_acc, el) => el)
+
+  pure def recomputeClaimsList(
+    evList: List[EvidenceRecord],
+    claims: List[ClaimRecord]
+  ): List[ClaimRecord] =
+    claims.foldl([], (acc, c) =>
+      val cands = recomputeSingleClaimCandidates(evList, acc, c)
+      acc.append(pickClaimFromSet(cands, c))
+    )
+
+  // State variables
+  var ledger: Ledger
+  var turn: int
+  var nextCallId: int
+  var pendingCalls: Set[PendingCall]
+  var repairBudget: int
+  var prevEvidenceLen: int
+  var prevClaimsLen: int
+  var lastAction: str
+
+  // For MBT driver replay: concrete arguments of the last ledger-mutating op
+  var mbtOpTag: str
+  var mbtToolClass: ToolClass
+  var mbtEvStatus: EvidenceStatus
+  var mbtDerivedFrom: List[int]
+  var mbtTargetId: int
+  var mbtClaimKind: ClaimKind
+  var mbtEvId: OptId
+  var mbtAnchorOk: bool
+  var mbtHasLocator: bool
+  var mbtPremises: List[int]
+
+  action init = all {
+    ledger' = { evidence: [], claims: [] },
+    turn' = 1,
+    nextCallId' = 0,
+    pendingCalls' = Set(),
+    repairBudget' = MAX_REPAIR_ROUNDS,
+    prevEvidenceLen' = 0,
+    prevClaimsLen' = 0,
+    lastAction' = "init",
+    mbtOpTag' = "none",
+    mbtToolClass' = "observation",
+    mbtEvStatus' = "valid",
+    mbtDerivedFrom' = [],
+    mbtTargetId' = -1,
+    mbtClaimKind' = "observed",
+    mbtEvId' = Absent,
+    mbtAnchorOk' = false,
+    mbtHasLocator' = false,
+    mbtPremises' = [],
+  }
+
+  // Action 1: Start an async MCP tool call or script step (can run concurrently)
+  action startToolCall = all {
+    pendingCalls.size() < 2,
+    ledger.evidence.length() + pendingCalls.size() < MAX_EVIDENCE,
+    nondet tc = ALL_TOOL_CLASSES.oneOf()
+    val evIndices = ledger.evidence.indices()
+    val depChoices: Set[List[int]] =
+      Set([]).union(evIndices.map(i => [i]))
+    nondet deps = depChoices.oneOf()
+    all {
+      pendingCalls' = pendingCalls.union(Set({ callId: nextCallId, toolClass: tc, derivedFrom: deps })),
+      nextCallId' = nextCallId + 1,
+      ledger' = ledger,
+      turn' = turn,
+      repairBudget' = repairBudget,
+      prevEvidenceLen' = ledger.evidence.length(),
+      prevClaimsLen' = ledger.claims.length(),
+      lastAction' = "startToolCall",
+      mbtOpTag' = "noop",
+      mbtToolClass' = tc,
+      mbtEvStatus' = "valid",
+      mbtDerivedFrom' = deps,
+      mbtTargetId' = -1,
+      mbtClaimKind' = mbtClaimKind,
+      mbtEvId' = mbtEvId,
+      mbtAnchorOk' = mbtAnchorOk,
+      mbtHasLocator' = mbtHasLocator,
+      mbtPremises' = mbtPremises,
+    }
+  }
+
+  // Action 2: Complete any pending call (out-of-order allowed) -> record_evidence
+  action completeToolCall = all {
+    pendingCalls.size() > 0,
+    ledger.evidence.length() < MAX_EVIDENCE,
+    nondet call = pendingCalls.oneOf()
+    nondet st = ALL_EVIDENCE_STATUSES.oneOf()
+    val newEv: EvidenceRecord = {
+      id: ledger.evidence.length(),
+      toolClass: call.toolClass,
+      status: st,
+      derivedFrom: call.derivedFrom,
+      supersededBy: Absent,
+    }
+    val nextEvList = recomputeEvidenceList(ledger.evidence.append(newEv))
+    val nextClaims = recomputeClaimsList(nextEvList, ledger.claims)
+    val nextLedger = { evidence: nextEvList, claims: nextClaims }
+    all {
+      recordEvidence_requires(ledger, call.toolClass, st, call.derivedFrom),
+      pendingCalls' = pendingCalls.exclude(Set(call)),
+      nextCallId' = nextCallId,
+      ledger' = nextLedger,
+      turn' = turn,
+      repairBudget' = repairBudget,
+      prevEvidenceLen' = ledger.evidence.length(),
+      prevClaimsLen' = ledger.claims.length(),
+      lastAction' = "completeToolCall",
+      mbtOpTag' = "record_evidence",
+      mbtToolClass' = call.toolClass,
+      mbtEvStatus' = st,
+      mbtDerivedFrom' = call.derivedFrom,
+      mbtTargetId' = -1,
+      mbtClaimKind' = mbtClaimKind,
+      mbtEvId' = mbtEvId,
+      mbtAnchorOk' = mbtAnchorOk,
+      mbtHasLocator' = mbtHasLocator,
+      mbtPremises' = mbtPremises,
+    }
+  }
+
+  // Action 3: Cancel an in-flight tool call mid-turn
+  action cancelToolCall = all {
+    pendingCalls.size() > 0,
+    nondet call = pendingCalls.oneOf()
+    all {
+      pendingCalls' = pendingCalls.exclude(Set(call)),
+      nextCallId' = nextCallId,
+      ledger' = ledger,
+      turn' = turn,
+      repairBudget' = repairBudget,
+      prevEvidenceLen' = ledger.evidence.length(),
+      prevClaimsLen' = ledger.claims.length(),
+      lastAction' = "cancelToolCall",
+      mbtOpTag' = "noop",
+      mbtToolClass' = mbtToolClass,
+      mbtEvStatus' = mbtEvStatus,
+      mbtDerivedFrom' = mbtDerivedFrom,
+      mbtTargetId' = -1,
+      mbtClaimKind' = mbtClaimKind,
+      mbtEvId' = mbtEvId,
+      mbtAnchorOk' = mbtAnchorOk,
+      mbtHasLocator' = mbtHasLocator,
+      mbtPremises' = mbtPremises,
+    }
+  }
+
+  // Action 4: User retracts an existing evidence entry -> cascades to derived evidence & claims
+  action retractEvidenceAction = all {
+    ledger.evidence.length() > 0,
+    nondet evIdx = ledger.evidence.indices().oneOf()
+    val rawEv = ledger.evidence.foldl([], (acc, ev) =>
+      if (ev.id == evIdx) acc.append({ ...ev, status: "retracted" }) else acc.append(ev)
+    )
+    val nextEvList = recomputeEvidenceList(rawEv)
+    val nextClaims = recomputeClaimsList(nextEvList, ledger.claims)
+    val nextLedger = { evidence: nextEvList, claims: nextClaims }
+    all {
+      retractEvidence_requires(ledger, evIdx),
+      pendingCalls' = pendingCalls,
+      nextCallId' = nextCallId,
+      ledger' = nextLedger,
+      turn' = turn,
+      repairBudget' = repairBudget,
+      prevEvidenceLen' = ledger.evidence.length(),
+      prevClaimsLen' = ledger.claims.length(),
+      lastAction' = "retractEvidenceAction",
+      mbtOpTag' = "retract_evidence",
+      mbtToolClass' = mbtToolClass,
+      mbtEvStatus' = mbtEvStatus,
+      mbtDerivedFrom' = mbtDerivedFrom,
+      mbtTargetId' = evIdx,
+      mbtClaimKind' = mbtClaimKind,
+      mbtEvId' = mbtEvId,
+      mbtAnchorOk' = mbtAnchorOk,
+      mbtHasLocator' = mbtHasLocator,
+      mbtPremises' = mbtPremises,
+    }
+  }
+
+  // Action 5: Assert a new claim citing existing (or intentionally invalid) evidence & premises
+  action assertClaimAction = all {
+    ledger.claims.length() < MAX_CLAIMS,
+    nondet kind = ALL_CLAIM_KINDS.oneOf()
+    val evOpts: Set[OptId] =
+      Set(Absent, Present({ id: 99 })).union(ledger.evidence.indices().map(i => Present({ id: i })))
+    nondet evOpt = evOpts.oneOf()
+    nondet anchorOk = Set(true, false).oneOf()
+    nondet hasLoc = Set(true, false).oneOf()
+    val claimIdxSet = ledger.claims.indices()
+    val singlePremises = claimIdxSet.map(i => [i])
+    val pairPremises = tuples(claimIdxSet, claimIdxSet).map(p => [p._1, p._2])
+    val badPremises = Set([ledger.claims.length()]) // self-reference negative control
+    val premiseChoices: Set[List[int]] =
+      Set([]).union(singlePremises).union(pairPremises).union(badPremises)
+    nondet premises = premiseChoices.oneOf()
+    val newId = ledger.claims.length()
+    val hasEv = hasEvidenceId(ledger.evidence, evOpt)
+    val tc = if (hasEv) ledger.evidence[OptId_id(evOpt)].toolClass else "unclassified"
+    // Nondeterministically pick ANY kind/status permitted by the LemmaScript contracts!
+    nondet effKind = allowedEffectiveKinds(kind, hasEv, tc).oneOf()
+    nondet localSt = allowedLocalStatuses(effKind, ledger.evidence, evOpt, anchorOk, premises.length(), false, false).oneOf()
+    val ordered = allPremiseRefsInOrder(premises, newId, ledger.claims.length())
+    val brokenP = if (ordered) hasBrokenPremise(ledger.claims, premises) else false
+    val inferredP = if (ordered) hasInferredPremise(ledger.claims, premises) else false
+    nondet finalSt = allowedFinalStatuses(localSt, ordered, brokenP, inferredP).oneOf()
+    val newClaim: ClaimRecord = {
+      id: newId,
+      claimedKind: kind,
+      effectiveKind: effKind,
+      evidenceId: evOpt,
+      anchorVerified: anchorOk,
+      hasLocator: hasLoc,
+      premises: premises,
+      supersedes: Absent,
+      supersededBy: Absent,
+      retracted: false,
+      status: finalSt,
+    }
+    val nextLedger = { evidence: ledger.evidence, claims: ledger.claims.append(newClaim) }
+    all {
+      assertClaim_requires(ledger, kind, evOpt, anchorOk, hasLoc, premises),
+      pendingCalls' = pendingCalls,
+      nextCallId' = nextCallId,
+      ledger' = nextLedger,
+      turn' = turn,
+      repairBudget' = repairBudget,
+      prevEvidenceLen' = ledger.evidence.length(),
+      prevClaimsLen' = ledger.claims.length(),
+      lastAction' = "assertClaimAction",
+      mbtOpTag' = "assert_claim",
+      mbtToolClass' = mbtToolClass,
+      mbtEvStatus' = mbtEvStatus,
+      mbtDerivedFrom' = mbtDerivedFrom,
+      mbtTargetId' = -1,
+      mbtClaimKind' = kind,
+      mbtEvId' = evOpt,
+      mbtAnchorOk' = anchorOk,
+      mbtHasLocator' = hasLoc,
+      mbtPremises' = premises,
+    }
+  }
+
+  // Action 6: Supersede an existing claim (bounded repair / cross-turn revision)
+  action supersedeClaimAction = all {
+    ledger.claims.length() > 0,
+    ledger.claims.length() < MAX_CLAIMS,
+    repairBudget > 0,
+    nondet oldId = ledger.claims.indices().oneOf()
+    nondet kind = ALL_CLAIM_KINDS.oneOf()
+    val evOpts: Set[OptId] =
+      Set(Absent).union(ledger.evidence.indices().map(i => Present({ id: i })))
+    nondet evOpt = evOpts.oneOf()
+    nondet anchorOk = Set(true, false).oneOf()
+    nondet hasLoc = Set(true, false).oneOf()
+    val premiseChoices: Set[List[int]] =
+      Set([]).union(ledger.claims.indices().filter(i => i != oldId).map(i => [i]))
+    nondet premises = premiseChoices.oneOf()
+    val newId = ledger.claims.length()
+    val updatedPrior = ledger.claims.foldl([], (acc, c) =>
+      if (c.id == oldId and OptId_is_absent(c.supersededBy))
+        acc.append({ ...c, supersededBy: Present({ id: newId }), status: "superseded" })
+      else
+        acc.append(c)
+    )
+    val recomputedPrior = recomputeClaimsList(ledger.evidence, updatedPrior)
+    val hasEv = hasEvidenceId(ledger.evidence, evOpt)
+    val tc = if (hasEv) ledger.evidence[OptId_id(evOpt)].toolClass else "unclassified"
+    nondet effKind = allowedEffectiveKinds(kind, hasEv, tc).oneOf()
+    nondet localSt = allowedLocalStatuses(effKind, ledger.evidence, evOpt, anchorOk, premises.length(), false, false).oneOf()
+    val ordered = allPremiseRefsInOrder(premises, newId, recomputedPrior.length())
+    val brokenP = if (ordered) hasBrokenPremise(recomputedPrior, premises) else false
+    val inferredP = if (ordered) hasInferredPremise(recomputedPrior, premises) else false
+    nondet finalSt = allowedFinalStatuses(localSt, ordered, brokenP, inferredP).oneOf()
+    val replacement: ClaimRecord = {
+      id: newId,
+      claimedKind: kind,
+      effectiveKind: effKind,
+      evidenceId: evOpt,
+      anchorVerified: anchorOk,
+      hasLocator: hasLoc,
+      premises: premises,
+      supersedes: Present({ id: oldId }),
+      supersededBy: Absent,
+      retracted: false,
+      status: finalSt,
+    }
+    val nextLedger = { evidence: ledger.evidence, claims: recomputedPrior.append(replacement) }
+    all {
+      supersedeClaim_requires(ledger, oldId, kind, evOpt, anchorOk, hasLoc, premises),
+      pendingCalls' = pendingCalls,
+      nextCallId' = nextCallId,
+      ledger' = nextLedger,
+      turn' = turn,
+      repairBudget' = repairBudget - 1,
+      prevEvidenceLen' = ledger.evidence.length(),
+      prevClaimsLen' = ledger.claims.length(),
+      lastAction' = "supersedeClaimAction",
+      mbtOpTag' = "supersede_claim",
+      mbtToolClass' = mbtToolClass,
+      mbtEvStatus' = mbtEvStatus,
+      mbtDerivedFrom' = mbtDerivedFrom,
+      mbtTargetId' = oldId,
+      mbtClaimKind' = kind,
+      mbtEvId' = evOpt,
+      mbtAnchorOk' = anchorOk,
+      mbtHasLocator' = hasLoc,
+      mbtPremises' = premises,
+    }
+  }
+
+  // Action 7: User retracts a claim -> cascades Rule 5 downstream
+  action retractClaimAction = all {
+    ledger.claims.length() > 0,
+    nondet targetId = ledger.claims.indices().oneOf()
+    val markedClaims = ledger.claims.foldl([], (acc, c) =>
+      if (c.id == targetId) acc.append({ ...c, retracted: true, status: "retracted" })
+      else acc.append(c)
+    )
+    val nextClaims = recomputeClaimsList(ledger.evidence, markedClaims)
+    val nextLedger = { evidence: ledger.evidence, claims: nextClaims }
+    all {
+      retractClaim_requires(ledger, targetId),
+      pendingCalls' = pendingCalls,
+      nextCallId' = nextCallId,
+      ledger' = nextLedger,
+      turn' = turn,
+      repairBudget' = repairBudget,
+      prevEvidenceLen' = ledger.evidence.length(),
+      prevClaimsLen' = ledger.claims.length(),
+      lastAction' = "retractClaimAction",
+      mbtOpTag' = "retract_claim",
+      mbtToolClass' = mbtToolClass,
+      mbtEvStatus' = mbtEvStatus,
+      mbtDerivedFrom' = mbtDerivedFrom,
+      mbtTargetId' = targetId,
+      mbtClaimKind' = mbtClaimKind,
+      mbtEvId' = mbtEvId,
+      mbtAnchorOk' = mbtAnchorOk,
+      mbtHasLocator' = mbtHasLocator,
+      mbtPremises' = mbtPremises,
+    }
+  }
+
+  // Action 8: Advance to next conversation turn (evidence & claims persist!)
+  action nextTurn = all {
+    turn < 4,
+    pendingCalls' = pendingCalls,
+    nextCallId' = nextCallId,
+    ledger' = ledger,
+    turn' = turn + 1,
+    repairBudget' = MAX_REPAIR_ROUNDS,
+    prevEvidenceLen' = ledger.evidence.length(),
+    prevClaimsLen' = ledger.claims.length(),
+    lastAction' = "nextTurn",
+    mbtOpTag' = "noop",
+    mbtToolClass' = mbtToolClass,
+    mbtEvStatus' = mbtEvStatus,
+    mbtDerivedFrom' = mbtDerivedFrom,
+    mbtTargetId' = -1,
+    mbtClaimKind' = mbtClaimKind,
+    mbtEvId' = mbtEvId,
+    mbtAnchorOk' = mbtAnchorOk,
+    mbtHasLocator' = mbtHasLocator,
+    mbtPremises' = mbtPremises,
+  }
+
+  action step = any {
+    startToolCall,
+    completeToolCall,
+    cancelToolCall,
+    retractEvidenceAction,
+    assertClaimAction,
+    supersedeClaimAction,
+    retractClaimAction,
+    nextTurn,
+  }
+
+  // -------------------------------------------------------------------------
+  // System-Wide Epistemic Safety Invariants
+  // -------------------------------------------------------------------------
+
+  val AuditMonotonicity: bool = and {
+    ledger.evidence.length() >= prevEvidenceLen,
+    ledger.claims.length() >= prevClaimsLen,
+    evidenceIdsWellFormed(ledger.evidence),
+    claimIdsWellFormed(ledger.claims),
+  }
+
+  val EvidenceDerivationSoundness: bool =
+    ledger.evidence.indices().forall(i =>
+      val ev = ledger.evidence[i]
+      isEvidenceHealthy(ev) implies allDerivedInputsHealthy(ledger.evidence, ev.derivedFrom, i)
+    )
+
+  val NoLaunderedCertification: bool =
+    ledger.claims.indices().forall(i =>
+      val c = ledger.claims[i]
+      and {
+        // Marked claims can never be certified
+        (c.effectiveKind == "marked") implies (c.status != "certified"),
+        // Compute outputs claimed as observed must be reclassified to derived
+        (c.claimedKind == "observed" and hasEvidenceId(ledger.evidence, c.evidenceId) and
+          ledger.evidence[OptId_id(c.evidenceId)].toolClass == "compute")
+          implies (c.effectiveKind == "derived"),
+        // Literature outputs claimed as observed must be reclassified to declared
+        (c.claimedKind == "observed" and hasEvidenceId(ledger.evidence, c.evidenceId) and
+          ledger.evidence[OptId_id(c.evidenceId)].toolClass == "literature")
+          implies (c.effectiveKind == "declared"),
+        // Non-reclassified claims preserve their claimed kind (no silent kind drift)
+        not(c.claimedKind == "observed" and hasEvidenceId(ledger.evidence, c.evidenceId) and
+          (ledger.evidence[OptId_id(c.evidenceId)].toolClass == "compute" or
+           ledger.evidence[OptId_id(c.evidenceId)].toolClass == "literature"))
+          implies (c.effectiveKind == c.claimedKind),
+        // Unclassified / non-observation tools cannot certify observed
+        (c.effectiveKind == "observed" and c.status == "certified")
+          implies (evidenceUsable(ledger.evidence, c.evidenceId) and
+                   ledger.evidence[OptId_id(c.evidenceId)].toolClass == "observation"),
+        // Compute tools cannot certify declared
+        (c.effectiveKind == "declared" and c.status == "certified")
+          implies (evidenceUsable(ledger.evidence, c.evidenceId) and
+                   ledger.evidence[OptId_id(c.evidenceId)].toolClass != "compute"),
+        // Premise-only derived claims cannot self-certify
+        (c.effectiveKind == "derived" and OptId_is_absent(c.evidenceId))
+          implies (c.status != "certified"),
+      }
+    )
+
+  val GroundingSoundness: bool =
+    ledger.claims.indices().forall(i =>
+      val c = ledger.claims[i]
+      and {
+        // Superseded claims stay superseded
+        OptId_is_present(c.supersededBy) implies (c.status == "superseded"),
+        // Retracted (non-superseded) claims stay retracted
+        (OptId_is_absent(c.supersededBy) and c.retracted) implies (c.status == "retracted"),
+        // Any certified claim must have usable evidence & verified anchor
+        (c.status == "certified") implies (
+          evidenceUsable(ledger.evidence, c.evidenceId) and c.anchorVerified
+        ),
+        // Active observed/declared/derived with usable evidence & failed anchor must be unverified or rejected
+        (OptId_is_absent(c.supersededBy) and not(c.retracted) and
+          c.effectiveKind != "marked" and OptId_is_present(c.evidenceId) and
+          evidenceUsable(ledger.evidence, c.evidenceId) and not(c.anchorVerified))
+          implies (c.status == "unverified" or c.status == "rejected"),
+        // Marked claims require at least one premise
+        (OptId_is_absent(c.supersededBy) and not(c.retracted) and
+          c.effectiveKind == "marked" and c.premises.length() == 0)
+          implies (c.status == "rejected"),
+        // Derived claims without evidence require at least one premise
+        (OptId_is_absent(c.supersededBy) and not(c.retracted) and
+          c.effectiveKind == "derived" and OptId_is_absent(c.evidenceId) and c.premises.length() == 0)
+          implies (c.status == "rejected"),
+      }
+    )
+
+  val Rule5AndCeiling: bool =
+    ledger.claims.indices().forall(i =>
+      val c = ledger.claims[i]
+      and {
+        // Active grounded claims must only reference earlier non-broken claims
+        (c.status == "certified" or c.status == "inferred") implies (
+          allPremiseRefsInOrder(c.premises, i, ledger.claims.length()) and
+          not(hasBrokenPremise(ledger.claims, c.premises))
+        ),
+        // Epistemic ceiling: no certified claim rests on an inferred premise
+        (c.status == "certified") implies not(hasInferredPremise(ledger.claims, c.premises)),
+      }
+    )
+
+  val SummaryPartitionExact: bool = {
+    val activeByKind =
+      countActiveByKind(ledger.claims, "observed") +
+      countActiveByKind(ledger.claims, "declared") +
+      countActiveByKind(ledger.claims, "derived") +
+      countActiveByKind(ledger.claims, "marked")
+    val activeByStatus =
+      countByStatus(ledger.claims, "certified") +
+      countByStatus(ledger.claims, "inferred") +
+      countByStatus(ledger.claims, "unverified") +
+      countByStatus(ledger.claims, "premise_failed") +
+      countByStatus(ledger.claims, "rejected") +
+      countByStatus(ledger.claims, "retracted")
+    val supCount = countByStatus(ledger.claims, "superseded")
+    activeByKind == activeByStatus and (activeByStatus + supCount == ledger.claims.length())
+  }
+
+  val Safety: bool = and {
+    AuditMonotonicity,
+    EvidenceDerivationSoundness,
+    NoLaunderedCertification,
+    GroundingSoundness,
+    Rule5AndCeiling,
+    SummaryPartitionExact,
+  }
+}

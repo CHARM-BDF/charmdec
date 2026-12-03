@@ -6,4 +6,5 @@ data/
 *.db
 *.db-shm
 *.db-wal
+_apalache-out/
 .DS_Store
