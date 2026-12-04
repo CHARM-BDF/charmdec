@@ -29,6 +29,7 @@ import type {
   CanvasViewSpec,
   ChatMessageRecord,
   ClaimMeta,
+  EigeniusProofSpec,
   EigeniusPromotionRecord,
   EvidenceMeta,
   HydratedClaim,
@@ -241,6 +242,7 @@ export class SqliteLedgerStore {
         task_id TEXT,
         verdict TEXT,
         notes TEXT,
+        proof_json TEXT,
         created_at TEXT NOT NULL,
         FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
       );
@@ -250,6 +252,12 @@ export class SqliteLedgerStore {
         value_json TEXT NOT NULL
       );
     `);
+
+    try {
+      this.db.exec(`ALTER TABLE eigenius_promotions ADD COLUMN proof_json TEXT;`);
+    } catch {
+      // Column already exists
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -995,6 +1003,7 @@ export class SqliteLedgerStore {
       taskId?: string;
       verdict?: string;
       notes?: string;
+      proof?: EigeniusProofSpec;
     }
   ): EigeniusPromotionRecord {
     const id = crypto.randomUUID();
@@ -1002,8 +1011,8 @@ export class SqliteLedgerStore {
     this.db
       .prepare(
         `INSERT INTO eigenius_promotions
-         (id, workspace_id, target_type, target_id, branch, layer_id, resource_iri, task_id, verdict, notes, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         (id, workspace_id, target_type, target_id, branch, layer_id, resource_iri, task_id, verdict, notes, proof_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -1016,6 +1025,7 @@ export class SqliteLedgerStore {
         opts.taskId ?? null,
         opts.verdict ?? null,
         opts.notes ?? null,
+        opts.proof ? JSON.stringify(opts.proof) : null,
         now
       );
     this.touchWorkspace(workspaceId);
@@ -1030,6 +1040,7 @@ export class SqliteLedgerStore {
       ...(opts.taskId ? { taskId: opts.taskId } : {}),
       ...(opts.verdict ? { verdict: opts.verdict } : {}),
       ...(opts.notes ? { notes: opts.notes } : {}),
+      ...(opts.proof ? { proof: opts.proof } : {}),
       createdAt: now,
     };
   }
@@ -1040,19 +1051,30 @@ export class SqliteLedgerStore {
         `SELECT * FROM eigenius_promotions WHERE workspace_id = ? ORDER BY created_at DESC, rowid DESC`
       )
       .all(workspaceId) as Array<Record<string, unknown>>;
-    return rows.map(r => ({
-      id: String(r.id),
-      workspaceId: String(r.workspace_id),
-      targetType: r.target_type as PromotionTargetType,
-      targetId: String(r.target_id),
-      branch: String(r.branch),
-      layerId: String(r.layer_id),
-      resourceIri: String(r.resource_iri),
-      ...(r.task_id ? { taskId: String(r.task_id) } : {}),
-      ...(r.verdict ? { verdict: String(r.verdict) } : {}),
-      ...(r.notes ? { notes: String(r.notes) } : {}),
-      createdAt: String(r.created_at),
-    }));
+    return rows.map(r => {
+      let proof: EigeniusProofSpec | undefined;
+      if (typeof r.proof_json === "string" && r.proof_json.trim()) {
+        try {
+          proof = JSON.parse(r.proof_json) as EigeniusProofSpec;
+        } catch {
+          proof = undefined;
+        }
+      }
+      return {
+        id: String(r.id),
+        workspaceId: String(r.workspace_id),
+        targetType: r.target_type as PromotionTargetType,
+        targetId: String(r.target_id),
+        branch: String(r.branch),
+        layerId: String(r.layer_id),
+        resourceIri: String(r.resource_iri),
+        ...(r.task_id ? { taskId: String(r.task_id) } : {}),
+        ...(r.verdict ? { verdict: String(r.verdict) } : {}),
+        ...(r.notes ? { notes: String(r.notes) } : {}),
+        ...(proof ? { proof } : {}),
+        createdAt: String(r.created_at),
+      };
+    });
   }
 
   // -------------------------------------------------------------------------

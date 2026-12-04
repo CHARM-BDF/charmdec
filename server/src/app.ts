@@ -17,6 +17,7 @@ import type {
   AnnotationTargetType,
   CanvasViewKind,
   CanvasViewSpec,
+  EigeniusProofSpec,
   ProviderName,
   RepairMode,
   ScriptParamSpec,
@@ -384,7 +385,7 @@ export function createApp(deps: AppDeps): express.Express {
       res.status(404).json({ error: "Workspace not found" });
       return;
     }
-    const { targetType, targetId, branch, layerId, resourceIri, taskId, verdict, notes } =
+    const { targetType, targetId, branch, layerId, resourceIri, taskId, verdict, notes, proof } =
       req.body as {
         targetType: "evidence" | "claim" | "workspace";
         targetId: string;
@@ -394,6 +395,7 @@ export function createApp(deps: AppDeps): express.Express {
         taskId?: string;
         verdict?: string;
         notes?: string;
+        proof?: EigeniusProofSpec;
       };
     if (!targetType || !targetId || !branch || !layerId || !resourceIri) {
       res.status(400).json({
@@ -410,6 +412,7 @@ export function createApp(deps: AppDeps): express.Express {
       taskId,
       verdict,
       notes,
+      proof,
     });
     bus.emitChange(ws.id, `eigenius_promoted:${layerId.slice(0, 12)}`);
     res.status(201).json(rec);

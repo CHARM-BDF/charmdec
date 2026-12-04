@@ -11,11 +11,13 @@ import {
   Pencil,
   Check,
   Layers,
+  Sigma,
 } from "lucide-react";
 import { summarizeLedger } from "../../../core/src/ops.ts";
 import { useWorkspaceStore } from "../stores/workspaceStore.ts";
 import { groupPromotionsByLayer } from "../lib/eigenius-ui.ts";
 import EvidenceGraph from "./workbench/EvidenceGraph.tsx";
+import ProofsTab from "./workbench/ProofsTab.tsx";
 import CanvasTab from "./workbench/CanvasTab.tsx";
 import EigeniusTab from "./workbench/EigeniusTab.tsx";
 import ClaimsTab from "./workbench/ClaimsTab.tsx";
@@ -45,6 +47,12 @@ export default function WorkbenchPane() {
     a => a.status === "open"
   ).length;
   const eigeniusLayerCount = groupPromotionsByLayer(snapshot?.promotions).length;
+  const derivedProofCount = (snapshot?.claims || []).filter(
+    c =>
+      c.status !== "superseded" &&
+      c.status !== "retracted" &&
+      c.premises.length > 0
+  ).length;
 
   const commitRename = async () => {
     setEditingName(false);
@@ -63,6 +71,12 @@ export default function WorkbenchPane() {
       id: "graph",
       label: "Graph",
       icon: <GitBranch size={13} />,
+    },
+    {
+      id: "proofs",
+      label: "Proofs",
+      count: derivedProofCount,
+      icon: <Sigma size={13} />,
     },
     {
       id: "canvas",
@@ -237,6 +251,7 @@ export default function WorkbenchPane() {
       {/* Main Content Surface */}
       <div className="flex-1 min-h-0 overflow-hidden">
         {tab === "graph" && <EvidenceGraph />}
+        {tab === "proofs" && <ProofsTab />}
         {tab === "canvas" && <CanvasTab />}
         {tab === "eigenius" && <EigeniusTab />}
         {tab === "claims" && <ClaimsTab />}

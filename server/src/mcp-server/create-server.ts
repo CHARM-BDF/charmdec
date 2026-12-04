@@ -441,6 +441,11 @@ export const CHARMDEC_MCP_TOOL_LIST = [
               },
               taskId: { type: "string" },
               notes: { type: "string" },
+              proof: {
+                type: "object",
+                description:
+                  "Optional structured Eigenius ReasoningSentence / JustificationTerm proof tree ({ proposition, propositionIri, queryClass, verdictIri, sentenceLayerId, tree }).",
+              },
             },
             required: ["targetType", "targetId", "resourceIri"],
           },
@@ -942,6 +947,10 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
               taskId: entry.taskId ? String(entry.taskId) : undefined,
               verdict: entry.verdict ? String(entry.verdict) : undefined,
               notes: entry.notes ? String(entry.notes) : undefined,
+              proof:
+                entry.proof && typeof entry.proof === "object"
+                  ? (entry.proof as import("../types.js").EigeniusProofSpec)
+                  : undefined,
             });
           });
 

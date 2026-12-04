@@ -241,6 +241,37 @@ export interface UserAnnotationRecord {
 
 export type PromotionTargetType = "evidence" | "claim" | "workspace";
 
+export type JustificationNode =
+  | {
+      kind: "and" | "or";
+      operatorLabel?: string;
+      children: JustificationNode[];
+    }
+  | {
+      kind: "claim";
+      claimId?: number;
+      label: string;
+      resourceIri?: string;
+      epistemic?: "declared" | "observed" | "derived" | "verified" | "inferred";
+    }
+  | {
+      kind: "rule";
+      id: string;
+      label: string;
+      formula?: string;
+      description?: string;
+      resourceIri?: string;
+    };
+
+export interface EigeniusProofSpec {
+  proposition?: string;
+  propositionIri?: string;
+  queryClass?: string;
+  verdictIri?: string;
+  sentenceLayerId?: string;
+  tree: JustificationNode;
+}
+
 export interface EigeniusPromotionRecord {
   id: string;
   workspaceId: string;
@@ -252,6 +283,7 @@ export interface EigeniusPromotionRecord {
   taskId?: string;
   verdict?: string;
   notes?: string;
+  proof?: EigeniusProofSpec;
   createdAt: string;
 }
 
