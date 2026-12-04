@@ -1,6 +1,6 @@
 # CharmDec
 
-An evidence-first, MCP-connected visual research workbench backed by a **Dafny-verified epistemic ledger** ([LemmaScript](https://github.com/midspiral/LemmaScript)) and a **model-checked multi-turn protocol** ([lemmascript-quint](https://github.com/midspiral/lemmascript-quint)).
+An evidence-first, MCP-connected visual research workbench backed by a **LemmaScript** epistemic ledger ([LemmaScript](https://github.com/midspiral/LemmaScript)), a **Quint**-verified multi-turn protocol ([lemmascript-quint](https://github.com/midspiral/lemmascript-quint)), and **Eigenius** formal reasoning.
 
 Connect your external coding/research agent (Antigravity, Claude Code, Cursor, etc.) to CharmDec via **MCP** so the agent can programmatically query biomedical tools, run sandboxed derivations, submit verified claims, read/resolve your annotations, and push live interactive views (**Tables, Evidence Matrices, Research Briefs, and Charts**) directly to your browser canvas.
 
@@ -145,17 +145,14 @@ Add both `charmdec` and `eigenius` to your MCP client config (Antigravity, Curso
 ## Verification & Testing
 
 ```bash
-# Dafny verification (59 VCs, 0 errors)
-dafny verify --unicode-char:true core/src/ledger.dfy
+# Run the full verification & test suite (same as GitHub Actions CI)
+npm run verify:all
 
-# Quint contract emission + exhaustive TLC proof (196,426 states, 0 violations)
-npm run verify:quint:emit
-npm run verify:quint:tlc
-
-# Contract mutation adequacy
-npm run verify:quint:mutate
-
-# Unit tests, Quint MBT (in-memory & SQLite), QuickJS-WASM security tests, MCP server tests, and web build
+# Or run individual stages:
+npm run verify:dafny         # LemmaScript check over LemmaScript-files.txt (Dafny)
+npm run verify:quint:emit    # Emit Quint contracts from core/src/ledger.ts
+npm run verify:quint:tlc     # Exhaustive TLC model check (Safety invariant)
+npm run verify:quint:mutate  # Contract mutation adequacy
 npm run test:core
 npm run test:mbt
 npm run typecheck:server

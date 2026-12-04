@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { runQuintMBT } from "../../../../lemmascript-quint/src/connect.js";
+import { runQuintMBT } from "../../../specs/quint-connect.js";
 import { SqliteLedgerStore } from "./sqlite-store.js";
 import type {
   ClaimKind,
