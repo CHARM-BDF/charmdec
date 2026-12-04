@@ -159,6 +159,9 @@ export default function ClaimsTab() {
             const claimAnnotations = (snapshot.annotations || []).filter(
               a => a.targetType === "claim" && a.targetId === String(claim.id)
             );
+            const claimPromo = (snapshot.promotions || []).find(
+              p => p.targetType === "claim" && p.targetId === String(claim.id)
+            );
 
             return (
               <div
@@ -191,6 +194,14 @@ export default function ClaimsTab() {
                     >
                       {statusLabel(claim.status)}
                     </span>
+                    {claimPromo && (
+                      <span
+                        title={`Promoted to Eigenius (${claimPromo.branch} @ ${claimPromo.layerId.slice(0, 12)})`}
+                        className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800"
+                      >
+                        Eigenius · {claimPromo.layerId.slice(0, 8)}
+                      </span>
+                    )}
                     {claim.claimedKind !== claim.effectiveKind && (
                       <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
                         reclassified from {claim.claimedKind}
