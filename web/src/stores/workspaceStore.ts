@@ -92,6 +92,8 @@ interface AppState {
   inspectorTarget: InspectorTarget | null;
   inspectorHistory: InspectorTarget[];
   impactHighlightClaimIds: number[];
+  whatIfEvidenceIds: number[];
+  whatIfClaimIds: number[];
   showSuperseded: boolean;
   settingsOpen: boolean;
 
@@ -153,6 +155,9 @@ interface AppState {
   inspectorBack: () => void;
   closeInspector: () => void;
   setImpactHighlight: (claimIds: number[]) => void;
+  toggleWhatIfEvidence: (evidenceId: number) => void;
+  toggleWhatIfClaim: (claimId: number) => void;
+  clearWhatIf: () => void;
   setShowSuperseded: (show: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
 
@@ -188,6 +193,8 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
   inspectorTarget: null,
   inspectorHistory: [],
   impactHighlightClaimIds: [],
+  whatIfEvidenceIds: [],
+  whatIfClaimIds: [],
   showSuperseded: false,
   settingsOpen: false,
 
@@ -343,6 +350,8 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
       inspectorTarget: null,
       inspectorHistory: [],
       impactHighlightClaimIds: [],
+      whatIfEvidenceIds: [],
+      whatIfClaimIds: [],
       error: null,
     });
   },
@@ -366,6 +375,8 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
         inspectorTarget: null,
         inspectorHistory: [],
         impactHighlightClaimIds: [],
+        whatIfEvidenceIds: [],
+        whatIfClaimIds: [],
         error: null,
       });
     } catch (err) {
@@ -716,6 +727,19 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
   },
 
   setImpactHighlight: claimIds => set({ impactHighlightClaimIds: claimIds }),
+  toggleWhatIfEvidence: evidenceId =>
+    set(s => ({
+      whatIfEvidenceIds: s.whatIfEvidenceIds.includes(evidenceId)
+        ? s.whatIfEvidenceIds.filter(id => id !== evidenceId)
+        : [...s.whatIfEvidenceIds, evidenceId],
+    })),
+  toggleWhatIfClaim: claimId =>
+    set(s => ({
+      whatIfClaimIds: s.whatIfClaimIds.includes(claimId)
+        ? s.whatIfClaimIds.filter(id => id !== claimId)
+        : [...s.whatIfClaimIds, claimId],
+    })),
+  clearWhatIf: () => set({ whatIfEvidenceIds: [], whatIfClaimIds: [] }),
   setShowSuperseded: show => set({ showSuperseded: show }),
   setSettingsOpen: open => set({ settingsOpen: open }),
 

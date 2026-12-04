@@ -19,6 +19,7 @@ import {
   Ban,
   History,
   Layers,
+  FlaskConical,
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 import {
@@ -29,6 +30,7 @@ import {
   verdictBadgeStyle,
   type EigeniusLayerSummary,
 } from "../../lib/eigenius-ui.ts";
+import { simulateRetractions } from "../../lib/whatif.ts";
 import type {
   BriefViewSpec,
   CanvasViewRecord,
@@ -143,6 +145,10 @@ export default function EvidenceGraph() {
   const snapshot = useWorkspaceStore(s => s.snapshot);
   const inspectorTarget = useWorkspaceStore(s => s.inspectorTarget);
   const impactHighlightClaimIds = useWorkspaceStore(s => s.impactHighlightClaimIds);
+  const whatIfEvidenceIds = useWorkspaceStore(s => s.whatIfEvidenceIds);
+  const whatIfClaimIds = useWorkspaceStore(s => s.whatIfClaimIds);
+  const toggleWhatIfEvidence = useWorkspaceStore(s => s.toggleWhatIfEvidence);
+  const toggleWhatIfClaim = useWorkspaceStore(s => s.toggleWhatIfClaim);
   const showSuperseded = useWorkspaceStore(s => s.showSuperseded);
   const setShowSuperseded = useWorkspaceStore(s => s.setShowSuperseded);
   const focusEvidence = useWorkspaceStore(s => s.focusEvidence);
@@ -151,6 +157,8 @@ export default function EvidenceGraph() {
   const inspectEigeniusLayer = useWorkspaceStore(s => s.inspectEigeniusLayer);
   const closeInspector = useWorkspaceStore(s => s.closeInspector);
   const setWorkbenchTab = useWorkspaceStore(s => s.setWorkbenchTab);
+
+  const [whatIfMode, setWhatIfMode] = useState(false);
 
   const [showFailedEv, setShowFailedEv] = useState(false);
   const [showViewsCol, setShowViewsCol] = useState(true);
@@ -712,10 +720,24 @@ export default function EvidenceGraph() {
     return { activeNodes: aNodes, activeEdges: aEdges };
   }, [focusKey, edges, nodeByKey]);
 
-  const impactSet = useMemo(
-    () => new Set(impactHighlightClaimIds.map(id => `cl:${id}`)),
-    [impactHighlightClaimIds]
+  const whatIfSim = useMemo(
+    () =>
+      snapshot
+        ? simulateRetractions(
+            snapshot.ledger,
+            snapshot.promotions,
+            whatIfEvidenceIds,
+            whatIfClaimIds
+          )
+        : simulateRetractions({ evidence: [], claims: [] }, [], [], []),
+    [snapshot, whatIfEvidenceIds, whatIfClaimIds]
   );
+
+  const impactSet = useMemo(() => {
+    const s = new Set(impactHighlightClaimIds.map(id => `cl:${id}`));
+    for (const id of whatIfSim.cascadedClaimIds) s.add(`cl:${id}`);
+    return s;
+  }, [impactHighlightClaimIds, whatIfSim.cascadedClaimIds]);
 
   // Mouse pan / wheel zoom handlers
   const handleMouseDown = (e: React.MouseEvent) => {
@@ -842,6 +864,19 @@ export default function EvidenceGraph() {
     <div className="relative h-full w-full overflow-hidden select-none bg-[radial-gradient(#e4e4e7_1px,transparent_1px)] dark:bg-[radial-gradient(#27272a_1px,transparent_1px)] [background-size:20px_20px]">
       {/* Calm Floating Filter Bar (top-left) */}
       <div className="absolute top-3 left-3 z-20 flex items-center gap-1.5 flex-wrap">
+        <button
+          type="button"
+          onClick={() => setWhatIfMode(v => !v)}
+          title="Click any evidence or claim node to simulate retraction without modifying the ledger"
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border shadow-sm backdrop-blur transition-colors ${
+            whatIfMode
+              ? "bg-amber-50/95 border-amber-400 text-amber-900 dark:bg-amber-950/90 dark:border-amber-700 dark:text-amber-200"
+              : "bg-white/90 border-zinc-200 text-zinc-600 hover:text-zinc-900 dark:bg-zinc-900/90 dark:border-zinc-700 dark:text-zinc-300"
+          }`}
+        >
+          <FlaskConical size={12} />
+          <span>{whatIfMode ? "What-If: On" : "What-If"}</span>
+        </button>
         {failedOrEmptyCount > 0 && validEvidenceCount > 0 && (
           <button
             type="button"
@@ -1046,16 +1081,21 @@ export default function EvidenceGraph() {
               const ev = node.evidence;
               const { server, tool } = shortToolName(ev.meta.toolName);
               const isBroken = ev.status !== "valid";
-              const accentBorder =
-                ev.status === "error" || ev.status === "retracted"
-                  ? "border-rose-300 dark:border-rose-800/80"
-                  : ev.status === "empty"
-                    ? "border-dashed border-zinc-300 dark:border-zinc-700"
-                    : ev.toolClass === "literature"
-                      ? "border-violet-300/90 dark:border-violet-800"
-                      : ev.toolClass === "compute"
-                        ? "border-teal-300/90 dark:border-teal-800"
-                        : "border-emerald-300/90 dark:border-emerald-800";
+              const isSimEvDirect = whatIfSim.simulatedEvidenceIds.has(ev.id);
+              const isSimEvBroken = whatIfSim.brokenEvidenceIds.has(ev.id);
+              const accentBorder = isSimEvDirect
+                ? "border-dashed border-amber-500 ring-2 ring-amber-400/60 bg-amber-50/70 dark:bg-amber-950/40"
+                : isSimEvBroken
+                  ? "border-dashed border-rose-500 ring-2 ring-rose-500/50 bg-rose-50/60 dark:bg-rose-950/40"
+                  : ev.status === "error" || ev.status === "retracted"
+                    ? "border-rose-300 dark:border-rose-800/80"
+                    : ev.status === "empty"
+                      ? "border-dashed border-zinc-300 dark:border-zinc-700"
+                      : ev.toolClass === "literature"
+                        ? "border-violet-300/90 dark:border-violet-800"
+                        : ev.toolClass === "compute"
+                          ? "border-teal-300/90 dark:border-teal-800"
+                          : "border-emerald-300/90 dark:border-emerald-800";
 
               return (
                 <button
@@ -1066,7 +1106,11 @@ export default function EvidenceGraph() {
                   onMouseLeave={() => setHoveredKey(null)}
                   onClick={e => {
                     e.stopPropagation();
-                    focusEvidence(ev.id, null);
+                    if (whatIfMode && ev.status === "valid") {
+                      toggleWhatIfEvidence(ev.id);
+                    } else {
+                      focusEvidence(ev.id, null);
+                    }
                   }}
                   style={{
                     left: node.x,
@@ -1075,33 +1119,51 @@ export default function EvidenceGraph() {
                     height: node.height,
                   }}
                   className={`absolute text-left rounded-xl border bg-white dark:bg-zinc-900 px-3 py-2 shadow-sm transition-all duration-150 flex flex-col justify-between ${accentBorder} ${
-                    isSelected
+                    !isSimEvBroken && isSelected
                       ? "ring-2 ring-emerald-500 shadow-md"
-                      : isHighlighted
+                      : !isSimEvBroken && isHighlighted
                         ? "ring-1 ring-emerald-400/70 shadow"
-                        : "hover:shadow-md hover:border-zinc-400 dark:hover:border-zinc-600"
+                        : !isSimEvBroken
+                          ? "hover:shadow-md hover:border-zinc-400 dark:hover:border-zinc-600"
+                          : ""
                   } ${isDimmed ? "opacity-25" : isBroken ? "opacity-75" : "opacity-100"}`}
                 >
                   <div className="flex items-center justify-between gap-1.5">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="font-mono text-xs font-bold text-zinc-900 dark:text-zinc-100">
+                      <span
+                        className={`font-mono text-xs font-bold ${
+                          isSimEvBroken
+                            ? "text-rose-700 dark:text-rose-300 line-through"
+                            : "text-zinc-900 dark:text-zinc-100"
+                        }`}
+                      >
                         {ev.label}
                       </span>
                       <span className="text-[10px] font-medium px-1.5 py-0.2 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 truncate">
                         {server}
                       </span>
                     </div>
-                    <span
-                      className={`text-[9px] font-semibold uppercase px-1.5 py-0.2 rounded-full flex-shrink-0 ${
-                        ev.status === "valid"
-                          ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                          : ev.status === "empty"
-                            ? "bg-zinc-200/80 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
-                            : "bg-rose-500/15 text-rose-700 dark:text-rose-300"
-                      }`}
-                    >
-                      {ev.status}
-                    </span>
+                    {isSimEvDirect ? (
+                      <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded-full flex-shrink-0 bg-amber-500 text-white">
+                        what-if
+                      </span>
+                    ) : isSimEvBroken ? (
+                      <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded-full flex-shrink-0 bg-rose-600 text-white">
+                        breaks
+                      </span>
+                    ) : (
+                      <span
+                        className={`text-[9px] font-semibold uppercase px-1.5 py-0.2 rounded-full flex-shrink-0 ${
+                          ev.status === "valid"
+                            ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                            : ev.status === "empty"
+                              ? "bg-zinc-200/80 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
+                              : "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                        }`}
+                      >
+                        {ev.status}
+                      </span>
+                    )}
                   </div>
 
                   <div className="text-[11px] font-mono text-zinc-600 dark:text-zinc-300 truncate">
@@ -1139,6 +1201,7 @@ export default function EvidenceGraph() {
 
             if (node.kind === "claim" && node.claim) {
               const c = node.claim;
+              const isSimDirect = whatIfSim.simulatedClaimIds.has(c.id);
               return (
                 <button
                   key={node.key}
@@ -1148,7 +1211,15 @@ export default function EvidenceGraph() {
                   onMouseLeave={() => setHoveredKey(null)}
                   onClick={e => {
                     e.stopPropagation();
-                    focusClaim(c.id, false);
+                    if (
+                      whatIfMode &&
+                      c.status !== "retracted" &&
+                      c.status !== "superseded"
+                    ) {
+                      toggleWhatIfClaim(c.id);
+                    } else {
+                      focusClaim(c.id, false);
+                    }
                   }}
                   style={{
                     left: node.x,
@@ -1157,19 +1228,27 @@ export default function EvidenceGraph() {
                     height: node.height,
                   }}
                   className={`absolute text-left rounded-xl border bg-white dark:bg-zinc-900 px-3 py-2 shadow-sm transition-all duration-150 flex flex-col justify-between ${
-                    isImpacted
-                      ? "border-rose-500 ring-2 ring-rose-500/60 bg-rose-50/70 dark:bg-rose-950/40"
-                      : isSelected
-                        ? "border-emerald-500 ring-2 ring-emerald-500/50 shadow-md"
-                        : isHighlighted
-                          ? "border-sky-400/80 ring-1 ring-sky-400/50 shadow"
-                          : "border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 hover:shadow-md"
+                    isSimDirect
+                      ? "border-dashed border-amber-500 ring-2 ring-amber-400/60 bg-amber-50/70 dark:bg-amber-950/40"
+                      : isImpacted
+                        ? "border-rose-500 ring-2 ring-rose-500/60 bg-rose-50/70 dark:bg-rose-950/40"
+                        : isSelected
+                          ? "border-emerald-500 ring-2 ring-emerald-500/50 shadow-md"
+                          : isHighlighted
+                            ? "border-sky-400/80 ring-1 ring-sky-400/50 shadow"
+                            : "border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 hover:shadow-md"
                   } ${isDimmed ? "opacity-25" : "opacity-100"}`}
                 >
                   <div className="flex items-center justify-between gap-1.5">
                     <div className="flex items-center gap-1.5">
                       {claimStatusDot(c.status)}
-                      <span className="font-mono text-xs font-bold text-zinc-900 dark:text-zinc-100">
+                      <span
+                        className={`font-mono text-xs font-bold ${
+                          isSimDirect || isImpacted
+                            ? "text-rose-700 dark:text-rose-300 line-through"
+                            : "text-zinc-900 dark:text-zinc-100"
+                        }`}
+                      >
                         {c.label}
                       </span>
                       <span className="text-[10px] text-zinc-400 capitalize">
@@ -1187,7 +1266,12 @@ export default function EvidenceGraph() {
                             : "Eigenius"}
                         </span>
                       )}
-                      {isImpacted && (
+                      {isSimDirect && (
+                        <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded-full bg-amber-500 text-white">
+                          what-if
+                        </span>
+                      )}
+                      {!isSimDirect && isImpacted && (
                         <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded-full bg-rose-600 text-white">
                           breaks
                         </span>
@@ -1283,6 +1367,9 @@ export default function EvidenceGraph() {
               const layer = node.eigeniusLayer;
               const verified = isVerifiedVerdict(layer.topVerdict);
               const failed = isFailedVerdict(layer.topVerdict);
+              const isLayerInvalidated = whatIfSim.invalidatedLayerIds.has(
+                layer.layerId
+              );
               return (
                 <button
                   key={node.key}
@@ -1301,21 +1388,25 @@ export default function EvidenceGraph() {
                     height: node.height,
                   }}
                   className={`absolute text-left rounded-xl border px-3 py-2.5 shadow-sm transition-all duration-150 flex flex-col justify-between ${
-                    verified
-                      ? "bg-emerald-50/75 dark:bg-emerald-950/35 border-emerald-300 dark:border-emerald-800"
-                      : failed
-                        ? "bg-rose-50/75 dark:bg-rose-950/35 border-rose-300 dark:border-rose-800"
-                        : "bg-indigo-50/70 dark:bg-indigo-950/35 border-indigo-300/90 dark:border-indigo-800"
+                    isLayerInvalidated
+                      ? "border-dashed bg-rose-50/80 dark:bg-rose-950/45 border-rose-500 ring-2 ring-rose-500/50"
+                      : verified
+                        ? "bg-emerald-50/75 dark:bg-emerald-950/35 border-emerald-300 dark:border-emerald-800"
+                        : failed
+                          ? "bg-rose-50/75 dark:bg-rose-950/35 border-rose-300 dark:border-rose-800"
+                          : "bg-indigo-50/70 dark:bg-indigo-950/35 border-indigo-300/90 dark:border-indigo-800"
                   } ${
-                    isSelected
+                    !isLayerInvalidated && isSelected
                       ? verified
                         ? "ring-2 ring-emerald-500 shadow-md"
                         : "ring-2 ring-indigo-500 shadow-md"
-                      : isHighlighted
+                      : !isLayerInvalidated && isHighlighted
                         ? verified
                           ? "ring-1 ring-emerald-400 shadow"
                           : "ring-1 ring-indigo-400 shadow"
-                        : "hover:shadow-md hover:border-indigo-400 dark:hover:border-indigo-600"
+                        : !isLayerInvalidated
+                          ? "hover:shadow-md hover:border-indigo-400 dark:hover:border-indigo-600"
+                          : ""
                   } ${isDimmed ? "opacity-25" : "opacity-100"}`}
                 >
                   <div className="flex items-center justify-between gap-1.5">
@@ -1323,22 +1414,30 @@ export default function EvidenceGraph() {
                       <Layers
                         size={13}
                         className={
-                          verified
-                            ? "text-emerald-600 dark:text-emerald-400 flex-shrink-0"
-                            : failed
-                              ? "text-rose-600 dark:text-rose-400 flex-shrink-0"
-                              : "text-indigo-600 dark:text-indigo-400 flex-shrink-0"
+                          isLayerInvalidated
+                            ? "text-rose-600 dark:text-rose-400 flex-shrink-0"
+                            : verified
+                              ? "text-emerald-600 dark:text-emerald-400 flex-shrink-0"
+                              : failed
+                                ? "text-rose-600 dark:text-rose-400 flex-shrink-0"
+                                : "text-indigo-600 dark:text-indigo-400 flex-shrink-0"
                         }
                       />
                       <span className="font-mono text-[11px] font-bold text-zinc-900 dark:text-zinc-100 truncate">
                         {layer.branch}
                       </span>
                     </div>
-                    <span
-                      className={`text-[9px] font-semibold uppercase px-1.5 py-0.2 rounded-full border flex-shrink-0 ${verdictBadgeStyle(layer.topVerdict)}`}
-                    >
-                      {formatVerdictLabel(layer.topVerdict)}
-                    </span>
+                    {isLayerInvalidated ? (
+                      <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded-full bg-rose-600 text-white flex-shrink-0">
+                        invalidated
+                      </span>
+                    ) : (
+                      <span
+                        className={`text-[9px] font-semibold uppercase px-1.5 py-0.2 rounded-full border flex-shrink-0 ${verdictBadgeStyle(layer.topVerdict)}`}
+                      >
+                        {formatVerdictLabel(layer.topVerdict)}
+                      </span>
+                    )}
                   </div>
 
                   <div className="space-y-0.5">

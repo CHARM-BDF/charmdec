@@ -19,6 +19,7 @@ import {
   Layers,
   Copy,
   Check,
+  FlaskConical,
 } from "lucide-react";
 import {
   previewRetractClaimImpact,
@@ -135,9 +136,14 @@ export default function InspectorDrawer() {
   const retractClaim = useWorkspaceStore(s => s.retractClaim);
   const retractEvidence = useWorkspaceStore(s => s.retractEvidence);
   const setImpactHighlight = useWorkspaceStore(s => s.setImpactHighlight);
+  const whatIfEvidenceIds = useWorkspaceStore(s => s.whatIfEvidenceIds);
+  const whatIfClaimIds = useWorkspaceStore(s => s.whatIfClaimIds);
+  const toggleWhatIfEvidence = useWorkspaceStore(s => s.toggleWhatIfEvidence);
+  const toggleWhatIfClaim = useWorkspaceStore(s => s.toggleWhatIfClaim);
   const setWorkbenchTab = useWorkspaceStore(s => s.setWorkbenchTab);
 
   const [showArgs, setShowArgs] = useState(false);
+  const [confirmRetractKey, setConfirmRetractKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const markRef = useRef<HTMLElement>(null);
 
@@ -159,6 +165,7 @@ export default function InspectorDrawer() {
 
   useEffect(() => {
     setShowArgs(false);
+    setConfirmRetractKey(null);
     if (markRef.current) {
       markRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
     }
@@ -377,29 +384,75 @@ export default function InspectorDrawer() {
             </div>
           )}
 
-          {/* Actions: What-If Impact & Retract */}
+          {/* Actions: Safe What-If Simulation & Confirmed Retract */}
           {claim.status !== "retracted" && claim.status !== "superseded" && (
             <div className="flex items-center gap-2 flex-wrap">
-              {impactIds.length > 0 && (
-                <button
-                  type="button"
-                  onMouseEnter={() => setImpactHighlight(impactIds)}
-                  onMouseLeave={() => setImpactHighlight([])}
-                  onClick={() => setImpactHighlight(impactIds)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800"
-                >
-                  <Zap size={12} />
-                  Hover: breaks {impactIds.length} downstream
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => retractClaim(claim.id)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100"
-              >
-                <Ban size={12} />
-                Retract claim
-              </button>
+              {(() => {
+                const isSimulating = whatIfClaimIds.includes(claim.id);
+                const key = `claim:${claim.id}`;
+                const confirming = confirmRetractKey === key;
+                return (
+                  <>
+                    <button
+                      type="button"
+                      onMouseEnter={() => {
+                        if (!isSimulating && impactIds.length > 0) {
+                          setImpactHighlight(impactIds);
+                        }
+                      }}
+                      onMouseLeave={() => setImpactHighlight([])}
+                      onClick={() => {
+                        setImpactHighlight([]);
+                        toggleWhatIfClaim(claim.id);
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-colors ${
+                        isSimulating
+                          ? "bg-amber-100 text-amber-900 border-amber-400 dark:bg-amber-900/60 dark:text-amber-200 dark:border-amber-700"
+                          : "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 hover:bg-amber-100/80"
+                      }`}
+                    >
+                      <FlaskConical size={12} />
+                      {isSimulating
+                        ? "Stop simulating"
+                        : impactIds.length > 0
+                          ? `What-if retract (breaks ${impactIds.length})`
+                          : "What-if retract"}
+                    </button>
+
+                    {confirming ? (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmRetractKey(null);
+                            void retractClaim(claim.id);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-rose-600 text-white hover:bg-rose-700"
+                        >
+                          <Ban size={12} />
+                          Confirm permanent retract
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRetractKey(null)}
+                          className="px-2 py-1.5 rounded-lg text-[11px] text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRetractKey(key)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100"
+                      >
+                        <Ban size={12} />
+                        Retract claim
+                      </button>
+                    )}
+                  </>
+                );
+              })()}
             </div>
           )}
 
@@ -586,30 +639,75 @@ export default function InspectorDrawer() {
             </div>
           )}
 
-          {/* Retract & Impact */}
+          {/* Retract & Safe What-If Simulation */}
           {ev.status === "valid" && (
             <div className="flex items-center gap-2 flex-wrap">
-              {impactIds.length > 0 && (
-                <button
-                  type="button"
-                  onMouseEnter={() => setImpactHighlight(impactIds)}
-                  onMouseLeave={() => setImpactHighlight([])}
-                  onClick={() => setImpactHighlight(impactIds)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800"
-                >
-                  <Zap size={12} />
-                  Hover: breaks {impactIds.length} claim
-                  {impactIds.length !== 1 ? "s" : ""}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => retractEvidence(ev.id)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100"
-              >
-                <Ban size={12} />
-                Retract evidence
-              </button>
+              {(() => {
+                const isSimulating = whatIfEvidenceIds.includes(ev.id);
+                const key = `ev:${ev.id}`;
+                const confirming = confirmRetractKey === key;
+                return (
+                  <>
+                    <button
+                      type="button"
+                      onMouseEnter={() => {
+                        if (!isSimulating && impactIds.length > 0) {
+                          setImpactHighlight(impactIds);
+                        }
+                      }}
+                      onMouseLeave={() => setImpactHighlight([])}
+                      onClick={() => {
+                        setImpactHighlight([]);
+                        toggleWhatIfEvidence(ev.id);
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-colors ${
+                        isSimulating
+                          ? "bg-amber-100 text-amber-900 border-amber-400 dark:bg-amber-900/60 dark:text-amber-200 dark:border-amber-700"
+                          : "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 hover:bg-amber-100/80"
+                      }`}
+                    >
+                      <FlaskConical size={12} />
+                      {isSimulating
+                        ? "Stop simulating"
+                        : impactIds.length > 0
+                          ? `What-if retract (breaks ${impactIds.length})`
+                          : "What-if retract"}
+                    </button>
+
+                    {confirming ? (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmRetractKey(null);
+                            void retractEvidence(ev.id);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-rose-600 text-white hover:bg-rose-700"
+                        >
+                          <Ban size={12} />
+                          Confirm permanent retract
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRetractKey(null)}
+                          className="px-2 py-1.5 rounded-lg text-[11px] text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRetractKey(key)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100"
+                      >
+                        <Ban size={12} />
+                        Retract evidence
+                      </button>
+                    )}
+                  </>
+                );
+              })()}
             </div>
           )}
 

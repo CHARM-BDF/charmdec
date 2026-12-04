@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   GitBranch,
   BookOpen,
@@ -13,10 +13,13 @@ import {
   Check,
   Layers,
   Sigma,
+  FlaskConical,
+  X,
 } from "lucide-react";
 import { summarizeLedger } from "../../../core/src/ops.ts";
 import { useWorkspaceStore } from "../stores/workspaceStore.ts";
 import { groupPromotionsByLayer } from "../lib/eigenius-ui.ts";
+import { simulateRetractions } from "../lib/whatif.ts";
 import EvidenceGraph from "./workbench/EvidenceGraph.tsx";
 import ProofsTab from "./workbench/ProofsTab.tsx";
 import CanvasTab from "./workbench/CanvasTab.tsx";
@@ -36,6 +39,24 @@ export default function WorkbenchPane() {
   const chatDrawerOpen = useWorkspaceStore(s => s.chatDrawerOpen);
   const setChatDrawerOpen = useWorkspaceStore(s => s.setChatDrawerOpen);
   const renameWorkspace = useWorkspaceStore(s => s.renameWorkspace);
+  const whatIfEvidenceIds = useWorkspaceStore(s => s.whatIfEvidenceIds);
+  const whatIfClaimIds = useWorkspaceStore(s => s.whatIfClaimIds);
+  const toggleWhatIfEvidence = useWorkspaceStore(s => s.toggleWhatIfEvidence);
+  const toggleWhatIfClaim = useWorkspaceStore(s => s.toggleWhatIfClaim);
+  const clearWhatIf = useWorkspaceStore(s => s.clearWhatIf);
+
+  const whatIfSim = useMemo(
+    () =>
+      snapshot
+        ? simulateRetractions(
+            snapshot.ledger,
+            snapshot.promotions,
+            whatIfEvidenceIds,
+            whatIfClaimIds
+          )
+        : null,
+    [snapshot, whatIfEvidenceIds, whatIfClaimIds]
+  );
 
   const [editingName, setEditingName] = useState(false);
   const [draftName, setDraftName] = useState("");
@@ -261,6 +282,68 @@ export default function WorkbenchPane() {
           <span className="hidden md:inline">Chat</span>
         </button>
       </header>
+
+      {/* Non-destructive What-If Simulation Strip */}
+      {whatIfSim?.isActive && (
+        <div className="px-4 py-1.5 border-b border-amber-200 dark:border-amber-900/70 bg-amber-50/90 dark:bg-amber-950/40 flex items-center justify-between gap-3 text-[11px] flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap min-w-0">
+            <span className="inline-flex items-center gap-1 font-semibold text-amber-800 dark:text-amber-300">
+              <FlaskConical size={12} />
+              What-If (safe preview)
+            </span>
+            <div className="flex items-center gap-1 flex-wrap">
+              {whatIfEvidenceIds.map(id => (
+                <button
+                  key={`we-${id}`}
+                  type="button"
+                  onClick={() => toggleWhatIfEvidence(id)}
+                  title="Click to restore in simulation"
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white dark:bg-zinc-900 border border-amber-300 dark:border-amber-800 font-mono text-[10px] font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/60"
+                >
+                  E{id + 1}
+                  <X size={9} />
+                </button>
+              ))}
+              {whatIfClaimIds.map(id => (
+                <button
+                  key={`wc-${id}`}
+                  type="button"
+                  onClick={() => toggleWhatIfClaim(id)}
+                  title="Click to restore in simulation"
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white dark:bg-zinc-900 border border-amber-300 dark:border-amber-800 font-mono text-[10px] font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/60"
+                >
+                  C{id + 1}
+                  <X size={9} />
+                </button>
+              ))}
+            </div>
+            <span className="text-amber-800/80 dark:text-amber-300/80">
+              → breaks{" "}
+              <strong className="font-semibold text-rose-700 dark:text-rose-400">
+                {whatIfSim.brokenClaimIds.size}
+              </strong>{" "}
+              claim{whatIfSim.brokenClaimIds.size !== 1 ? "s" : ""}
+              {whatIfSim.invalidatedLayerIds.size > 0 && (
+                <>
+                  {" · "}invalidates{" "}
+                  <strong className="font-semibold text-rose-700 dark:text-rose-400">
+                    {whatIfSim.invalidatedLayerIds.size}
+                  </strong>{" "}
+                  Eigenius layer
+                  {whatIfSim.invalidatedLayerIds.size !== 1 ? "s" : ""}
+                </>
+              )}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={clearWhatIf}
+            className="px-2 py-0.5 rounded-md border border-amber-300 dark:border-amber-800 bg-white dark:bg-zinc-900 text-amber-900 dark:text-amber-200 font-medium hover:bg-amber-100 dark:hover:bg-amber-900/60 shrink-0"
+          >
+            Reset
+          </button>
+        </div>
+      )}
 
       {/* Main Content Surface */}
       <div className="flex-1 min-h-0 overflow-hidden">

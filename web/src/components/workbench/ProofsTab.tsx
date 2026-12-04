@@ -1,7 +1,15 @@
 import { useMemo, useState } from "react";
-import { Check, ChevronDown, ChevronRight, ExternalLink } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  FlaskConical,
+  X,
+} from "lucide-react";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 import { isVerifiedVerdict } from "../../lib/eigenius-ui.ts";
+import { simulateRetractions, type WhatIfSimulation } from "../../lib/whatif.ts";
 import type {
   EigeniusPromotionRecord,
   HydratedClaim,
@@ -64,6 +72,8 @@ interface DerivationProps {
   claimsById: Map<number, HydratedClaim>;
   evById: Map<number, HydratedEvidence>;
   promoByClaimId: Map<number, EigeniusPromotionRecord>;
+  sim: WhatIfSimulation;
+  whatIfMode: boolean;
   hoveredClaimId: number | null;
   onHoverClaim: (id: number | null) => void;
   onInspectClaim: (id: number) => void;
@@ -71,6 +81,8 @@ interface DerivationProps {
     id: number,
     span: { startOffset: number; endOffset: number } | null
   ) => void;
+  onToggleWhatIfClaim: (id: number) => void;
+  onToggleWhatIfEvidence: (id: number) => void;
   onInspectLayer: (layerId: string) => void;
   visited?: Set<number>;
 }
@@ -89,20 +101,28 @@ function GentzenNode({
   claimsById,
   evById,
   promoByClaimId,
+  sim,
+  whatIfMode,
   hoveredClaimId,
   onHoverClaim,
   onInspectClaim,
   onInspectEvidence,
+  onToggleWhatIfClaim,
+  onToggleWhatIfEvidence,
   onInspectLayer,
   visited = new Set(),
 }: DerivationProps) {
   const promo = promoByClaimId.get(claim.id);
   const verified = isVerifiedVerdict(promo?.verdict);
+  const effectiveStatus = sim.simulatedClaimStatus.get(claim.id) ?? claim.status;
+  const isDirectSimClaim = sim.simulatedClaimIds.has(claim.id);
+  const isCascadedSimClaim = sim.cascadedClaimIds.has(claim.id);
+  const isSimBroken = isDirectSimClaim || isCascadedSimClaim;
   const failed =
-    claim.status === "premise_failed" ||
-    claim.status === "rejected" ||
-    claim.status === "unverified" ||
-    claim.status === "retracted";
+    effectiveStatus === "premise_failed" ||
+    effectiveStatus === "rejected" ||
+    effectiveStatus === "unverified" ||
+    effectiveStatus === "retracted";
 
   const { rules, premiseClaimIds } = extractProofParts(promo?.proof?.tree);
 
@@ -117,6 +137,8 @@ function GentzenNode({
     claim.evidenceId.tag === "present"
       ? evById.get(claim.evidenceId.id)
       : undefined;
+  const isSimEvBroken = ev ? sim.brokenEvidenceIds.has(ev.id) : false;
+  const isDirectSimEv = ev ? sim.simulatedEvidenceIds.has(ev.id) : false;
   const witness = claim.meta.witness;
   const span =
     witness?.verified &&
@@ -142,8 +164,25 @@ function GentzenNode({
             <div className="flex items-center gap-1.5 text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
               <button
                 type="button"
-                onClick={() => onInspectEvidence(ev.id, span)}
-                className="hover:text-zinc-900 dark:hover:text-zinc-100 hover:underline"
+                onClick={() =>
+                  whatIfMode
+                    ? onToggleWhatIfEvidence(ev.id)
+                    : onInspectEvidence(ev.id, span)
+                }
+                title={
+                  whatIfMode
+                    ? isDirectSimEv
+                      ? "Click to restore evidence in What-If"
+                      : "Click to simulate retracting this evidence"
+                    : "Inspect evidence"
+                }
+                className={`rounded px-1 transition-colors ${
+                  isSimEvBroken
+                    ? "text-amber-700 dark:text-amber-300 line-through bg-amber-100/80 dark:bg-amber-950/60"
+                    : whatIfMode
+                      ? "hover:bg-amber-100/80 dark:hover:bg-amber-950/50 hover:text-amber-800 dark:hover:text-amber-200"
+                      : "hover:text-zinc-900 dark:hover:text-zinc-100 hover:underline"
+                }`}
               >
                 {ev.label} · {shortToolServer(ev.meta.toolName)}
               </button>
@@ -177,8 +216,18 @@ function GentzenNode({
                     : "border-t border-zinc-300 dark:border-zinc-700"
                 }`}
               />
-              <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500 whitespace-nowrap">
-                {claim.effectiveKind}
+              <span
+                className={`text-[10px] font-mono whitespace-nowrap ${
+                  isSimBroken
+                    ? "text-rose-500 dark:text-rose-400"
+                    : "text-zinc-400 dark:text-zinc-500"
+                }`}
+              >
+                {isDirectSimClaim
+                  ? "simulated retract"
+                  : isCascadedSimClaim
+                    ? "broken"
+                    : claim.effectiveKind}
               </span>
             </div>
           </div>
@@ -189,11 +238,26 @@ function GentzenNode({
           type="button"
           onMouseEnter={() => onHoverClaim(claim.id)}
           onMouseLeave={() => onHoverClaim(null)}
-          onClick={() => onInspectClaim(claim.id)}
+          onClick={() =>
+            whatIfMode ? onToggleWhatIfClaim(claim.id) : onInspectClaim(claim.id)
+          }
+          title={
+            whatIfMode
+              ? isDirectSimClaim
+                ? "Click to restore claim in What-If"
+                : "Click to simulate retracting this premise"
+              : "Inspect claim"
+          }
           className={`text-center px-2 py-1 rounded-md transition-colors leading-snug ${
-            isHovered
-              ? "bg-zinc-100/90 dark:bg-zinc-800/70"
-              : "hover:bg-zinc-50 dark:hover:bg-zinc-900"
+            isDirectSimClaim
+              ? "bg-amber-50 dark:bg-amber-950/40 ring-1 ring-dashed ring-amber-400 dark:ring-amber-700"
+              : isCascadedSimClaim
+                ? "bg-rose-50/80 dark:bg-rose-950/30 ring-1 ring-rose-300 dark:ring-rose-800/80"
+                : whatIfMode
+                  ? "hover:bg-amber-50/80 dark:hover:bg-amber-950/30 hover:ring-1 hover:ring-amber-300 dark:hover:ring-amber-800 cursor-pointer"
+                  : isHovered
+                    ? "bg-zinc-100/90 dark:bg-zinc-800/70"
+                    : "hover:bg-zinc-50 dark:hover:bg-zinc-900"
           }`}
         >
           <span
@@ -205,7 +269,13 @@ function GentzenNode({
           >
             {claim.label}
           </span>
-          <span className="text-xs text-zinc-700 dark:text-zinc-300">
+          <span
+            className={`text-xs ${
+              failed
+                ? "text-zinc-400 dark:text-zinc-500 line-through"
+                : "text-zinc-700 dark:text-zinc-300"
+            }`}
+          >
             {claim.meta.statement}
           </span>
         </button>
@@ -231,10 +301,14 @@ function GentzenNode({
               claimsById={claimsById}
               evById={evById}
               promoByClaimId={promoByClaimId}
+              sim={sim}
+              whatIfMode={whatIfMode}
               hoveredClaimId={hoveredClaimId}
               onHoverClaim={onHoverClaim}
               onInspectClaim={onInspectClaim}
               onInspectEvidence={onInspectEvidence}
+              onToggleWhatIfClaim={onToggleWhatIfClaim}
+              onToggleWhatIfEvidence={onToggleWhatIfEvidence}
               onInspectLayer={onInspectLayer}
               visited={nextVisited}
             />
@@ -256,23 +330,37 @@ function GentzenNode({
         <div className="flex items-center gap-2 whitespace-nowrap">
           <span
             className={`font-mono text-[11px] ${
-              verified
-                ? "text-emerald-700 dark:text-emerald-300 font-semibold"
-                : "text-zinc-500 dark:text-zinc-400"
+              failed
+                ? "text-rose-600 dark:text-rose-400 line-through"
+                : verified
+                  ? "text-emerald-700 dark:text-emerald-300 font-semibold"
+                  : "text-zinc-500 dark:text-zinc-400"
             }`}
           >
             {ruleLabel}
           </span>
           {verified && promo && (
-            <button
-              type="button"
-              onClick={() => onInspectLayer(promo.layerId)}
-              title={`Eigenius kernel Verdict: Holds (layer ${promo.layerId.slice(0, 12)})`}
-              className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
-            >
-              <Check size={12} strokeWidth={2.5} />
-              <span>Holds</span>
-            </button>
+            failed ? (
+              <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                <X size={12} strokeWidth={2.5} />
+                <span>Invalidated</span>
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onInspectLayer(promo.layerId)}
+                title={`Eigenius kernel Verdict: Holds (layer ${promo.layerId.slice(0, 12)})`}
+                className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+              >
+                <Check size={12} strokeWidth={2.5} />
+                <span>Holds</span>
+              </button>
+            )
+          )}
+          {!verified && isSimBroken && (
+            <span className="text-[10px] font-mono font-semibold text-rose-600 dark:text-rose-400">
+              {isDirectSimClaim ? "retracted (what-if)" : "premise failed"}
+            </span>
           )}
         </div>
       </div>
@@ -282,13 +370,30 @@ function GentzenNode({
         type="button"
         onMouseEnter={() => onHoverClaim(claim.id)}
         onMouseLeave={() => onHoverClaim(null)}
-        onClick={() => onInspectClaim(claim.id)}
-        className="mt-2.5 px-3 py-1 rounded-md hover:bg-zinc-50 dark:hover:bg-zinc-900 transition-colors text-center max-w-2xl leading-relaxed"
+        onClick={() =>
+          whatIfMode ? onToggleWhatIfClaim(claim.id) : onInspectClaim(claim.id)
+        }
+        title={
+          whatIfMode
+            ? isDirectSimClaim
+              ? "Click to restore claim in What-If"
+              : "Click to simulate retracting this derivation"
+            : "Inspect claim"
+        }
+        className={`mt-2.5 px-3 py-1 rounded-md transition-colors text-center max-w-2xl leading-relaxed ${
+          isDirectSimClaim
+            ? "bg-amber-50 dark:bg-amber-950/40 ring-1 ring-amber-400 dark:ring-amber-700"
+            : isCascadedSimClaim
+              ? "bg-rose-50/70 dark:bg-rose-950/30 ring-1 ring-rose-300 dark:ring-rose-800/80"
+              : whatIfMode
+                ? "hover:bg-amber-50/80 dark:hover:bg-amber-950/30 hover:ring-1 hover:ring-amber-300 dark:hover:ring-amber-800"
+                : "hover:bg-zinc-50 dark:hover:bg-zinc-900"
+        }`}
       >
         <span
           className={`font-mono text-sm font-bold mr-2 ${
             failed
-              ? "text-rose-600 dark:text-rose-400"
+              ? "text-rose-600 dark:text-rose-400 line-through"
               : verified
                 ? "text-emerald-700 dark:text-emerald-400"
                 : "text-zinc-900 dark:text-zinc-100"
@@ -296,7 +401,13 @@ function GentzenNode({
         >
           {claim.label}
         </span>
-        <span className="text-[13px] font-medium text-zinc-900 dark:text-zinc-100">
+        <span
+          className={`text-[13px] font-medium ${
+            failed
+              ? "text-zinc-500 dark:text-zinc-400 line-through"
+              : "text-zinc-900 dark:text-zinc-100"
+          }`}
+        >
           {claim.meta.statement}
         </span>
       </button>
@@ -309,11 +420,34 @@ export default function ProofsTab() {
   const focusClaim = useWorkspaceStore(s => s.focusClaim);
   const focusEvidence = useWorkspaceStore(s => s.focusEvidence);
   const inspectEigeniusLayer = useWorkspaceStore(s => s.inspectEigeniusLayer);
+  const whatIfEvidenceIds = useWorkspaceStore(s => s.whatIfEvidenceIds);
+  const whatIfClaimIds = useWorkspaceStore(s => s.whatIfClaimIds);
+  const toggleWhatIfEvidence = useWorkspaceStore(s => s.toggleWhatIfEvidence);
+  const toggleWhatIfClaim = useWorkspaceStore(s => s.toggleWhatIfClaim);
 
+  const [whatIfMode, setWhatIfMode] = useState(false);
   const [hoveredByRoot, setHoveredByRoot] = useState<Record<number, number | null>>(
     {}
   );
   const [showUnlinked, setShowUnlinked] = useState(false);
+
+  const sim = useMemo(
+    () =>
+      snapshot
+        ? simulateRetractions(
+            snapshot.ledger,
+            snapshot.promotions,
+            whatIfEvidenceIds,
+            whatIfClaimIds
+          )
+        : simulateRetractions(
+            { evidence: [], claims: [] },
+            [],
+            [],
+            []
+          ),
+    [snapshot, whatIfEvidenceIds, whatIfClaimIds]
+  );
 
   const claimsById = useMemo(
     () => new Map((snapshot?.claims || []).map(c => [c.id, c])),
@@ -388,7 +522,24 @@ export default function ProofsTab() {
 
   return (
     <div className="h-full overflow-y-auto bg-white dark:bg-zinc-950">
-      <div className="max-w-5xl mx-auto px-8 py-8 space-y-12">
+      <div className="max-w-5xl mx-auto px-8 py-7 space-y-12">
+        {/* Quiet What-If Mode Toggle */}
+        <div className="flex items-center justify-end -mb-6">
+          <button
+            type="button"
+            onClick={() => setWhatIfMode(v => !v)}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors ${
+              whatIfMode
+                ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+                : "border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-900"
+            }`}
+            title="Click any premise or evidence in the tree to simulate retraction without modifying the ledger"
+          >
+            <FlaskConical size={12} />
+            <span>{whatIfMode ? "What-If Mode: On" : "What-If Mode"}</span>
+          </button>
+        </div>
+
         {rootProofs.map((root, idx) => {
           const promo = promoByClaimId.get(root.id);
           const verified = isVerifiedVerdict(promo?.verdict);
@@ -430,19 +581,27 @@ export default function ProofsTab() {
                   claimsById={claimsById}
                   evById={evById}
                   promoByClaimId={promoByClaimId}
+                  sim={sim}
+                  whatIfMode={whatIfMode}
                   hoveredClaimId={hoveredId}
                   onHoverClaim={id =>
                     setHoveredByRoot(prev => ({ ...prev, [root.id]: id }))
                   }
                   onInspectClaim={id => focusClaim(id, false)}
                   onInspectEvidence={(id, span) => focusEvidence(id, span)}
+                  onToggleWhatIfClaim={toggleWhatIfClaim}
+                  onToggleWhatIfEvidence={toggleWhatIfEvidence}
                   onInspectLayer={inspectEigeniusLayer}
                 />
               </div>
 
               {/* Single-line quiet footnote: shows verbatim quote on hover, or formal rule formula at rest */}
               <div className="mt-5 min-h-[22px] text-center text-[11px] text-zinc-500 dark:text-zinc-400">
-                {hoveredClaim && hoveredQuote ? (
+                {whatIfMode ? (
+                  <span className="text-amber-700 dark:text-amber-400">
+                    What-If Mode: click any premise or E# to toggle simulated failure — ledger is never modified
+                  </span>
+                ) : hoveredClaim && hoveredQuote ? (
                   <span className="font-mono text-emerald-700 dark:text-emerald-400">
                     {hoveredClaim.label} verbatim: "{hoveredQuote}"
                   </span>
@@ -484,10 +643,14 @@ export default function ProofsTab() {
                     claimsById={claimsById}
                     evById={evById}
                     promoByClaimId={promoByClaimId}
+                    sim={sim}
+                    whatIfMode={whatIfMode}
                     hoveredClaimId={null}
                     onHoverClaim={() => {}}
                     onInspectClaim={id => focusClaim(id, false)}
                     onInspectEvidence={(id, span) => focusEvidence(id, span)}
+                    onToggleWhatIfClaim={toggleWhatIfClaim}
+                    onToggleWhatIfEvidence={toggleWhatIfEvidence}
                     onInspectLayer={inspectEigeniusLayer}
                   />
                 ))}
