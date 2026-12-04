@@ -1,0 +1,320 @@
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import type { ToolDefinition } from "../llm/types.js";
+import type { ToolExecutor, ToolMetadata } from "../runner/quickjs-runner.js";
+import { isEmptyToolOutput } from "../runner/quickjs-runner.js";
+import type { ArtifactRecord, ToolClass } from "../types.js";
+
+export interface RegistryServerEntry {
+  dir?: string;
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+  toolClass: ToolClass;
+  effect: "read" | "write";
+  description?: string;
+  toolOverrides?: Record<string, Partial<ToolMetadata>>;
+}
+
+export interface McpRegistry {
+  version: number;
+  servers: Record<string, RegistryServerEntry>;
+}
+
+export interface ServerStatus {
+  name: string;
+  connected: boolean;
+  toolClass: ToolClass;
+  effect: "read" | "write";
+  toolCount: number;
+  error?: string;
+}
+
+interface ConnectedServer {
+  name: string;
+  client: Client;
+  transport: StdioClientTransport;
+  tools: ToolDefinition[];
+  entry: RegistryServerEntry;
+}
+
+function matchGlob(pattern: string, value: string): boolean {
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return new RegExp(`^${escaped}$`, "i").test(value);
+}
+
+/**
+ * Resolves a tool's epistemic class & effect strictly from declarative
+ * `registry.json` metadata — failing closed to `unclassified` for unknown servers.
+ */
+export function resolveToolMetadataFromRegistry(
+  registry: McpRegistry,
+  qualifiedToolName: string
+): ToolMetadata {
+  const sepIdx = qualifiedToolName.indexOf("__");
+  if (sepIdx === -1) {
+    return { toolClass: "unclassified", effect: "read" };
+  }
+  const serverName = qualifiedToolName.slice(0, sepIdx);
+  const rawTool = qualifiedToolName.slice(sepIdx + 2);
+  const entry = registry.servers[serverName];
+  if (!entry) {
+    return { toolClass: "unclassified", effect: "read" };
+  }
+
+  let toolClass: ToolClass = entry.toolClass;
+  let effect: "read" | "write" = entry.effect;
+
+  if (entry.toolOverrides) {
+    for (const [pattern, override] of Object.entries(entry.toolOverrides)) {
+      if (matchGlob(pattern, rawTool)) {
+        if (override.toolClass) toolClass = override.toolClass;
+        if (override.effect) effect = override.effect;
+      }
+    }
+  }
+
+  return { toolClass, effect };
+}
+
+export class MCPManager implements ToolExecutor {
+  private registry: McpRegistry;
+  private mcpRootDir: string;
+  private servers = new Map<string, ConnectedServer>();
+  private errors = new Map<string, string>();
+
+  constructor(mcpRootDir: string, registry?: McpRegistry) {
+    this.mcpRootDir = mcpRootDir;
+    if (registry) {
+      this.registry = registry;
+    } else {
+      const regPath = path.join(mcpRootDir, "registry.json");
+      if (fs.existsSync(regPath)) {
+        this.registry = JSON.parse(fs.readFileSync(regPath, "utf-8")) as McpRegistry;
+      } else {
+        this.registry = { version: 1, servers: {} };
+      }
+    }
+  }
+
+  getRegistry(): McpRegistry {
+    return this.registry;
+  }
+
+  getToolMetadata(toolName: string): ToolMetadata {
+    return resolveToolMetadataFromRegistry(this.registry, toolName);
+  }
+
+  async connectAll(enabledServers?: string[]): Promise<void> {
+    const entries = Object.entries(this.registry.servers).filter(
+      ([name]) => !enabledServers || enabledServers.includes(name)
+    );
+    await Promise.allSettled(
+      entries.map(([name, entry]) => this.connectServer(name, entry))
+    );
+  }
+
+  async connectServer(name: string, entry: RegistryServerEntry): Promise<void> {
+    try {
+      await this.disconnectServer(name);
+
+      // Resolve relative script paths inside args against mcpRootDir
+      const resolvedArgs = entry.args.map(arg => {
+        if (
+          arg.endsWith(".js") ||
+          arg.endsWith(".mjs") ||
+          (entry.dir && arg === entry.dir)
+        ) {
+          const candidate = path.resolve(this.mcpRootDir, arg);
+          if (fs.existsSync(candidate)) return candidate;
+        }
+        return arg;
+      });
+
+      const env: Record<string, string> = {};
+      for (const [k, v] of Object.entries(process.env)) {
+        if (v !== undefined) env[k] = v;
+      }
+      if (entry.env) {
+        Object.assign(env, entry.env);
+      }
+
+      const transport = new StdioClientTransport({
+        command: entry.command,
+        args: resolvedArgs,
+        env,
+      });
+
+      const client = new Client(
+        { name: "charmdec", version: "0.1.0" },
+        { capabilities: {} }
+      );
+      await client.connect(transport);
+
+      const listRes = await client.listTools();
+      const tools: ToolDefinition[] = (listRes.tools || []).map(t => ({
+        name: `${name}__${t.name}`,
+        description: `[${entry.toolClass}] ${t.description || t.name}`,
+        inputSchema: (t.inputSchema as Record<string, unknown>) || {
+          type: "object",
+          properties: {},
+        },
+      }));
+
+      this.servers.set(name, { name, client, transport, tools, entry });
+      this.errors.delete(name);
+    } catch (err) {
+      this.errors.set(name, err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async disconnectServer(name: string): Promise<void> {
+    const existing = this.servers.get(name);
+    if (!existing) return;
+    try {
+      await existing.client.close();
+    } catch {}
+    this.servers.delete(name);
+  }
+
+  async disconnectAll(): Promise<void> {
+    await Promise.allSettled(
+      [...this.servers.keys()].map(name => this.disconnectServer(name))
+    );
+  }
+
+  getTools(blockedServers?: string[], blockedTools?: string[]): ToolDefinition[] {
+    const blockedS = new Set(blockedServers || []);
+    const blockedT = new Set(blockedTools || []);
+    const out: ToolDefinition[] = [];
+    for (const [name, srv] of this.servers) {
+      if (blockedS.has(name)) continue;
+      for (const t of srv.tools) {
+        if (!blockedT.has(t.name)) out.push(t);
+      }
+    }
+    return out;
+  }
+
+  getStatus(): ServerStatus[] {
+    return Object.entries(this.registry.servers).map(([name, entry]) => {
+      const conn = this.servers.get(name);
+      return {
+        name,
+        connected: !!conn,
+        toolClass: entry.toolClass,
+        effect: entry.effect,
+        toolCount: conn ? conn.tools.length : 0,
+        ...(this.errors.has(name) ? { error: this.errors.get(name) } : {}),
+      };
+    });
+  }
+
+  async callTool(
+    qualifiedToolName: string,
+    args: Record<string, unknown>
+  ): Promise<{
+    text: string;
+    isError: boolean;
+    isEmpty: boolean;
+    artifacts?: ArtifactRecord[];
+  }> {
+    const sepIdx = qualifiedToolName.indexOf("__");
+    if (sepIdx === -1) {
+      return {
+        text: `Unknown tool: ${qualifiedToolName}`,
+        isError: true,
+        isEmpty: true,
+      };
+    }
+    const serverName = qualifiedToolName.slice(0, sepIdx);
+    const rawTool = qualifiedToolName.slice(sepIdx + 2);
+    const srv = this.servers.get(serverName);
+    if (!srv) {
+      return {
+        text: `MCP server not connected: ${serverName}`,
+        isError: true,
+        isEmpty: true,
+      };
+    }
+
+    try {
+      const res = (await srv.client.callTool({
+        name: rawTool,
+        arguments: args,
+      })) as {
+        content?: Array<{
+          type: string;
+          text?: string;
+          data?: string;
+          mimeType?: string;
+          isError?: boolean;
+        }>;
+        artifacts?: Array<{ type: string; title: string; content: unknown }>;
+        isError?: boolean;
+      };
+
+      const textParts: string[] = [];
+      const artifacts: ArtifactRecord[] = [];
+      if (Array.isArray(res?.content)) {
+        for (const b of res.content) {
+          if (b.type === "text" && b.text) textParts.push(b.text);
+          if (b.type === "image" && b.data && b.mimeType) {
+            artifacts.push({
+              id: crypto.randomUUID(),
+              type: "image",
+              title: `Output from ${rawTool}`,
+              content: `data:${b.mimeType};base64,${b.data}`,
+            });
+          }
+        }
+      } else if (res !== undefined) {
+        textParts.push(typeof res === "string" ? res : JSON.stringify(res));
+      }
+
+      if (Array.isArray(res?.artifacts)) {
+        for (const a of res.artifacts) {
+          artifacts.push({
+            id: crypto.randomUUID(),
+            type: a.type,
+            title: a.title,
+            content:
+              typeof a.content === "string" ? a.content : JSON.stringify(a.content),
+          });
+        }
+      }
+
+      const text = textParts.join("\n");
+      let isError =
+        res?.isError === true ||
+        (Array.isArray(res?.content) && res.content.some(b => b.isError === true));
+
+      if (!isError) {
+        const lower = text.trimStart().toLowerCase();
+        if (
+          lower.startsWith("error:") ||
+          lower.startsWith("error calling") ||
+          lower.startsWith("execution failed:")
+        ) {
+          isError = true;
+        }
+      }
+
+      return {
+        text,
+        isError,
+        isEmpty: isError || isEmptyToolOutput(text),
+        ...(artifacts.length > 0 ? { artifacts } : {}),
+      };
+    } catch (err) {
+      return {
+        text: `Error calling tool ${qualifiedToolName}: ${err instanceof Error ? err.message : String(err)}`,
+        isError: true,
+        isEmpty: true,
+      };
+    }
+  }
+}

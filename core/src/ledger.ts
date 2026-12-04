@@ -297,14 +297,14 @@ export function computeLocalStatus(
   if (retracted) return "retracted";
 
   if (effectiveKind === "observed") {
-    if (!evidenceUsable(evidence, evidenceId)) return "rejected";
+    if (evidenceId.tag !== "present" || !evidenceUsable(evidence, evidenceId)) return "rejected";
     if (evidence[evidenceId.id].toolClass !== "observation") return "rejected";
     if (!anchorVerified) return "unverified";
     return "certified";
   }
 
   if (effectiveKind === "declared") {
-    if (!evidenceUsable(evidence, evidenceId)) return "rejected";
+    if (evidenceId.tag !== "present" || !evidenceUsable(evidence, evidenceId)) return "rejected";
     if (evidence[evidenceId.id].toolClass === "compute") return "rejected";
     if (!anchorVerified) return "unverified";
     return "certified";
@@ -458,9 +458,10 @@ export function recomputeClaims(
     //@ decreases claims.length - i
     const c = claims[i];
     const hasEv = hasEvidenceId(evidence, c.evidenceId);
-    const tc: ToolClass = hasEv
-      ? evidence[c.evidenceId.id].toolClass
-      : "unclassified";
+    const tc: ToolClass =
+      c.evidenceId.tag === "present" && hasEv
+        ? evidence[c.evidenceId.id].toolClass
+        : "unclassified";
     const effKind = resolveEffectiveKind(c.claimedKind, hasEv, tc);
     const isSup = c.supersededBy.tag === "present";
     const localSt = computeLocalStatus(

@@ -222,7 +222,7 @@ function computeLocalStatus(effectiveKind: ClaimKind, evidence: seq<EvidenceReco
       ClaimStatus.retracted
     else
       if effectiveKind.observed? then
-        if !(evidenceUsable(evidence, evidenceId)) then
+        if ((!evidenceId.present?) || !(evidenceUsable(evidence, evidenceId))) then
           ClaimStatus.rejected
         else
           if (!evidence[evidenceId.id].toolClass.observation?) then
@@ -234,7 +234,7 @@ function computeLocalStatus(effectiveKind: ClaimKind, evidence: seq<EvidenceReco
               ClaimStatus.certified
       else
         if effectiveKind.declared? then
-          if !(evidenceUsable(evidence, evidenceId)) then
+          if ((!evidenceId.present?) || !(evidenceUsable(evidence, evidenceId))) then
             ClaimStatus.rejected
           else
             if evidence[evidenceId.id].toolClass.compute? then
@@ -441,7 +441,7 @@ method recomputeClaims(evidence: seq<EvidenceRecord>, claims: seq<ClaimRecord>) 
     var c := claims[i];
     var i_t2 := hasEvidenceId(evidence, c.evidenceId);
     var hasEv := i_t2;
-    var tc := (if hasEv then evidence[c.evidenceId.id].toolClass else ToolClass.unclassified);
+    var tc := (if (c.evidenceId.present? && hasEv) then evidence[c.evidenceId.id].toolClass else ToolClass.unclassified);
     var i_t3 := resolveEffectiveKind(c.claimedKind, hasEv, tc);
     var effKind := i_t3;
     var isSup := c.supersededBy.present?;
