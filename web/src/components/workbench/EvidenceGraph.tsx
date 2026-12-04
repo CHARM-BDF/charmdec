@@ -1,0 +1,1135 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ZoomIn,
+  ZoomOut,
+  Maximize2,
+  Eye,
+  EyeOff,
+  AlertTriangle,
+  Database,
+  FileText,
+  Table2,
+  Grid3X3,
+  BarChart3,
+  MessageSquare,
+  CheckCircle2,
+  Sparkles,
+  XCircle,
+  ShieldAlert,
+  Ban,
+  History,
+} from "lucide-react";
+import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
+import type {
+  BriefViewSpec,
+  CanvasViewRecord,
+  ChartViewSpec,
+  ClaimStatus,
+  HydratedClaim,
+  HydratedEvidence,
+  MatrixViewSpec,
+  TableViewSpec,
+} from "../../types.ts";
+
+type GraphNodeKind = "evidence" | "claim" | "view";
+
+interface GraphNode {
+  key: string; // "ev:0" | "cl:1" | "view:<id>"
+  kind: GraphNodeKind;
+  col: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  evidence?: HydratedEvidence;
+  claim?: HydratedClaim;
+  view?: CanvasViewRecord;
+}
+
+interface GraphEdge {
+  id: string;
+  from: string;
+  to: string;
+  kind: "derives" | "grounds" | "premise" | "cites" | "supersedes";
+}
+
+function extractViewRefs(view: CanvasViewRecord): {
+  evidenceIds: Set<number>;
+  claimIds: Set<number>;
+} {
+  const evidenceIds = new Set<number>();
+  const claimIds = new Set<number>();
+  const addIds = (e?: number[], c?: number[]) => {
+    for (const id of e || []) evidenceIds.add(id);
+    for (const id of c || []) claimIds.add(id);
+  };
+
+  if (view.kind === "table") {
+    const spec = view.spec as TableViewSpec;
+    for (const r of spec.rows || []) addIds(r.evidenceIds, r.claimIds);
+  } else if (view.kind === "matrix") {
+    const spec = view.spec as MatrixViewSpec;
+    for (const r of spec.rows || []) {
+      for (const cell of Object.values(r.cells || {})) {
+        // Don't wire gap cells pointing to failed tools as "broken" edges
+        if (cell.polarity !== "gap") {
+          addIds(cell.evidenceIds, cell.claimIds);
+        }
+      }
+    }
+  } else if (view.kind === "brief") {
+    const spec = view.spec as BriefViewSpec;
+    for (const sec of spec.sections || []) addIds(sec.evidenceIds, sec.claimIds);
+  } else if (view.kind === "chart") {
+    const spec = view.spec as ChartViewSpec;
+    addIds(spec.evidenceIds, spec.claimIds);
+    for (const d of spec.data || []) {
+      if (typeof d.evidenceId === "number") evidenceIds.add(d.evidenceId);
+      if (typeof d.claimId === "number") claimIds.add(d.claimId);
+    }
+  }
+  return { evidenceIds, claimIds };
+}
+
+function claimStatusDot(status: ClaimStatus) {
+  switch (status) {
+    case "certified":
+      return <CheckCircle2 size={12} className="text-emerald-500 flex-shrink-0" />;
+    case "inferred":
+      return <Sparkles size={12} className="text-sky-500 flex-shrink-0" />;
+    case "unverified":
+      return <AlertTriangle size={12} className="text-amber-500 flex-shrink-0" />;
+    case "premise_failed":
+      return <XCircle size={12} className="text-rose-500 flex-shrink-0" />;
+    case "rejected":
+      return <ShieldAlert size={12} className="text-red-500 flex-shrink-0" />;
+    case "retracted":
+      return <Ban size={12} className="text-zinc-400 flex-shrink-0" />;
+    case "superseded":
+      return <History size={12} className="text-zinc-400 flex-shrink-0" />;
+  }
+}
+
+function viewKindIcon(kind: CanvasViewRecord["kind"]) {
+  switch (kind) {
+    case "brief":
+      return <FileText size={13} className="text-emerald-600 dark:text-emerald-400" />;
+    case "matrix":
+      return <Grid3X3 size={13} className="text-violet-600 dark:text-violet-400" />;
+    case "table":
+      return <Table2 size={13} className="text-sky-600 dark:text-sky-400" />;
+    case "chart":
+      return <BarChart3 size={13} className="text-amber-600 dark:text-amber-400" />;
+  }
+}
+
+function shortToolName(toolName: string): { server: string; tool: string } {
+  const idx = toolName.indexOf("__");
+  if (idx === -1) return { server: "script", tool: toolName };
+  return { server: toolName.slice(0, idx), tool: toolName.slice(idx + 2) };
+}
+
+export default function EvidenceGraph() {
+  const snapshot = useWorkspaceStore(s => s.snapshot);
+  const inspectorTarget = useWorkspaceStore(s => s.inspectorTarget);
+  const impactHighlightClaimIds = useWorkspaceStore(s => s.impactHighlightClaimIds);
+  const showSuperseded = useWorkspaceStore(s => s.showSuperseded);
+  const setShowSuperseded = useWorkspaceStore(s => s.setShowSuperseded);
+  const focusEvidence = useWorkspaceStore(s => s.focusEvidence);
+  const focusClaim = useWorkspaceStore(s => s.focusClaim);
+  const inspectView = useWorkspaceStore(s => s.inspectView);
+  const closeInspector = useWorkspaceStore(s => s.closeInspector);
+  const setWorkbenchTab = useWorkspaceStore(s => s.setWorkbenchTab);
+
+  const [showFailedEv, setShowFailedEv] = useState(false);
+  const [showViewsCol, setShowViewsCol] = useState(true);
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+
+  // Pan & Zoom state
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [transform, setTransform] = useState({ x: 32, y: 32, scale: 1 });
+  const dragRef = useRef<{
+    dragging: boolean;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    moved: boolean;
+  }>({ dragging: false, startX: 0, startY: 0, origX: 0, origY: 0, moved: false });
+
+  const failedOrEmptyCount = useMemo(() => {
+    if (!snapshot) return 0;
+    return snapshot.evidence.filter(e => e.status !== "valid").length;
+  }, [snapshot]);
+
+  const validEvidenceCount = useMemo(() => {
+    if (!snapshot) return 0;
+    return snapshot.evidence.filter(e => e.status === "valid").length;
+  }, [snapshot]);
+
+  const effectiveShowFailed = showFailedEv || validEvidenceCount === 0;
+
+  // Annotation counts per node key
+  const annotationCounts = useMemo(() => {
+    const map = new Map<string, { open: number; disputed: boolean }>();
+    for (const ann of snapshot?.annotations || []) {
+      if (ann.status !== "open") continue;
+      const key =
+        ann.targetType === "evidence"
+          ? `ev:${ann.targetId}`
+          : ann.targetType === "claim"
+            ? `cl:${ann.targetId}`
+            : ann.targetType === "view"
+              ? `view:${ann.targetId}`
+              : "";
+      if (!key) continue;
+      const prev = map.get(key) || { open: 0, disputed: false };
+      map.set(key, {
+        open: prev.open + 1,
+        disputed: prev.disputed || ann.stance === "disputed",
+      });
+    }
+    return map;
+  }, [snapshot?.annotations]);
+
+  // Build layered DAG layout
+  const { nodes, edges, colHeaders, graphWidth, graphHeight } = useMemo(() => {
+    if (!snapshot) {
+      return {
+        nodes: [] as GraphNode[],
+        edges: [] as GraphEdge[],
+        colHeaders: [] as Array<{ col: number; x: number; label: string; count: number }>,
+        graphWidth: 800,
+        graphHeight: 500,
+      };
+    }
+
+    const visibleEv = snapshot.evidence.filter(
+      e => effectiveShowFailed || e.status === "valid"
+    );
+    const visibleEvSet = new Set(visibleEv.map(e => e.id));
+
+    const visibleClaims = snapshot.claims.filter(
+      c => showSuperseded || c.status !== "superseded"
+    );
+    const claimById = new Map<number, HydratedClaim>();
+    for (const c of snapshot.claims) claimById.set(c.id, c);
+
+    // Column assignment:
+    // Col 0: Raw evidence (derivedFrom.length === 0)
+    // Col 1 (optional): Derived evidence (derivedFrom.length > 0)
+    // Next cols: Claims by premise depth (0, 1, 2, ...)
+    // Final col (optional): Published Canvas Views
+    const rawEv = visibleEv.filter(e => e.derivedFrom.length === 0);
+    const derivedEv = visibleEv.filter(e => e.derivedFrom.length > 0);
+    const hasDerivedCol = derivedEv.length > 0;
+
+    const claimColOffset = hasDerivedCol ? 2 : 1;
+
+    const depthMemo = new Map<number, number>();
+    const getClaimDepth = (id: number, stack = new Set<number>()): number => {
+      if (depthMemo.has(id)) return depthMemo.get(id)!;
+      if (stack.has(id)) return 0;
+      stack.add(id);
+      const c = claimById.get(id);
+      let maxP = -1;
+      for (const p of c?.premises || []) {
+        if (claimById.has(p)) {
+          maxP = Math.max(maxP, getClaimDepth(p, stack));
+        }
+      }
+      stack.delete(id);
+      const d = maxP + 1;
+      depthMemo.set(id, d);
+      return d;
+    };
+
+    let maxClaimDepth = -1;
+    const claimCols = new Map<number, HydratedClaim[]>();
+    for (const c of visibleClaims) {
+      const d = getClaimDepth(c.id);
+      maxClaimDepth = Math.max(maxClaimDepth, d);
+      const bucket = claimCols.get(d) || [];
+      bucket.push(c);
+      claimCols.set(d, bucket);
+    }
+
+    const visibleViews = showViewsCol ? snapshot.views : [];
+    const viewCol =
+      maxClaimDepth >= 0 ? claimColOffset + maxClaimDepth + 1 : claimColOffset;
+
+    // Geometry constants
+    const EV_W = 228;
+    const EV_H = 82;
+    const CL_W = 276;
+    const CL_H = 104;
+    const VW_W = 236;
+    const VW_H = 84;
+    const COL_GAP = 104;
+    const ROW_GAP = 20;
+    const HEADER_H = 44;
+
+    // Determine column widths & x positions
+    const colWidths = new Map<number, number>();
+    colWidths.set(0, EV_W);
+    if (hasDerivedCol) colWidths.set(1, EV_W);
+    for (let d = 0; d <= maxClaimDepth; d++) {
+      colWidths.set(claimColOffset + d, CL_W);
+    }
+    if (visibleViews.length > 0) colWidths.set(viewCol, VW_W);
+
+    const activeCols = [...colWidths.keys()].sort((a, b) => a - b);
+    const colX = new Map<number, number>();
+    let curX = 24;
+    for (const col of activeCols) {
+      colX.set(col, curX);
+      curX += (colWidths.get(col) || 240) + COL_GAP;
+    }
+
+    const nodeMap = new Map<string, GraphNode>();
+    const allNodes: GraphNode[] = [];
+    const headers: Array<{ col: number; x: number; label: string; count: number }> = [];
+
+    // Sort raw evidence: valid first (in order of number of claims grounded desc, then id), then failed/empty
+    const claimCountByEv = new Map<number, number>();
+    for (const c of visibleClaims) {
+      if (c.evidenceId.tag === "present") {
+        claimCountByEv.set(
+          c.evidenceId.id,
+          (claimCountByEv.get(c.evidenceId.id) || 0) + 1
+        );
+      }
+    }
+    const sortedRawEv = [...rawEv].sort((a, b) => {
+      const av = a.status === "valid" ? 0 : 1;
+      const bv = b.status === "valid" ? 0 : 1;
+      if (av !== bv) return av - bv;
+      return a.id - b.id;
+    });
+
+    const placeColumn = (
+      col: number,
+      items: Array<{
+        key: string;
+        kind: GraphNodeKind;
+        width: number;
+        height: number;
+        evidence?: HydratedEvidence;
+        claim?: HydratedClaim;
+        view?: CanvasViewRecord;
+      }>,
+      label: string
+    ) => {
+      const x = colX.get(col) ?? 24;
+      headers.push({ col, x, label, count: items.length });
+      let y = HEADER_H;
+      for (const item of items) {
+        const node: GraphNode = {
+          ...item,
+          col,
+          x,
+          y,
+        };
+        nodeMap.set(node.key, node);
+        allNodes.push(node);
+        y += item.height + ROW_GAP;
+      }
+    };
+
+    // Place Col 0: Raw Evidence
+    placeColumn(
+      0,
+      sortedRawEv.map(ev => ({
+        key: `ev:${ev.id}`,
+        kind: "evidence",
+        width: EV_W,
+        height: EV_H,
+        evidence: ev,
+      })),
+      "Evidence Sources"
+    );
+
+    // Place Col 1: Derived Evidence (sorted by average parent Y)
+    if (hasDerivedCol) {
+      const sortedDerived = [...derivedEv].sort((a, b) => {
+        const avgY = (ev: HydratedEvidence) => {
+          const ys = ev.derivedFrom
+            .map(p => nodeMap.get(`ev:${p}`)?.y)
+            .filter((v): v is number => v !== undefined);
+          return ys.length ? ys.reduce((s, v) => s + v, 0) / ys.length : ev.id * 100;
+        };
+        return avgY(a) - avgY(b);
+      });
+      placeColumn(
+        1,
+        sortedDerived.map(ev => ({
+          key: `ev:${ev.id}`,
+          kind: "evidence",
+          width: EV_W,
+          height: EV_H,
+          evidence: ev,
+        })),
+        "Derived Computations"
+      );
+    }
+
+    // Place Claim columns sorted by barycenter of upstream nodes
+    for (let d = 0; d <= maxClaimDepth; d++) {
+      const list = claimCols.get(d) || [];
+      const sortedClaims = [...list].sort((a, b) => {
+        const avgY = (c: HydratedClaim) => {
+          const ys: number[] = [];
+          if (c.evidenceId.tag === "present") {
+            const n = nodeMap.get(`ev:${c.evidenceId.id}`);
+            if (n) ys.push(n.y);
+          }
+          for (const p of c.premises) {
+            const n = nodeMap.get(`cl:${p}`);
+            if (n) ys.push(n.y);
+          }
+          return ys.length ? ys.reduce((s, v) => s + v, 0) / ys.length : c.id * 100;
+        };
+        const diff = avgY(a) - avgY(b);
+        return diff !== 0 ? diff : a.id - b.id;
+      });
+      placeColumn(
+        claimColOffset + d,
+        sortedClaims.map(c => ({
+          key: `cl:${c.id}`,
+          kind: "claim",
+          width: CL_W,
+          height: CL_H,
+          claim: c,
+        })),
+        d === 0 ? "Verified Claims" : `Synthesis Layer ${d}`
+      );
+    }
+
+    // Place Views column
+    if (visibleViews.length > 0) {
+      placeColumn(
+        viewCol,
+        visibleViews.map(v => ({
+          key: `view:${v.id}`,
+          kind: "view",
+          width: VW_W,
+          height: VW_H,
+          view: v,
+        })),
+        "Notebook Views"
+      );
+    }
+
+    // Vertically center shorter columns relative to the tallest column so curves look balanced!
+    const colHeights = new Map<number, number>();
+    let maxColBottom = HEADER_H + 120;
+    for (const n of allNodes) {
+      const bottom = n.y + n.height;
+      colHeights.set(n.col, Math.max(colHeights.get(n.col) || HEADER_H, bottom));
+      maxColBottom = Math.max(maxColBottom, bottom);
+    }
+    const usableH = maxColBottom - HEADER_H;
+    for (const n of allNodes) {
+      const ch = (colHeights.get(n.col) || HEADER_H) - HEADER_H;
+      const offset = Math.max(0, Math.round((usableH - ch) / 2));
+      n.y += offset;
+    }
+
+    // Build Edges
+    const allEdges: GraphEdge[] = [];
+    for (const ev of visibleEv) {
+      for (const parentId of ev.derivedFrom) {
+        if (visibleEvSet.has(parentId)) {
+          allEdges.push({
+            id: `der:${parentId}->${ev.id}`,
+            from: `ev:${parentId}`,
+            to: `ev:${ev.id}`,
+            kind: "derives",
+          });
+        }
+      }
+    }
+
+    for (const c of visibleClaims) {
+      if (c.evidenceId.tag === "present" && visibleEvSet.has(c.evidenceId.id)) {
+        allEdges.push({
+          id: `gnd:${c.evidenceId.id}->${c.id}`,
+          from: `ev:${c.evidenceId.id}`,
+          to: `cl:${c.id}`,
+          kind: "grounds",
+        });
+      }
+      for (const p of c.premises) {
+        if (nodeMap.has(`cl:${p}`)) {
+          allEdges.push({
+            id: `prm:${p}->${c.id}`,
+            from: `cl:${p}`,
+            to: `cl:${c.id}`,
+            kind: "premise",
+          });
+        }
+      }
+      if (
+        showSuperseded &&
+        c.supersedes.tag === "present" &&
+        nodeMap.has(`cl:${c.supersedes.id}`)
+      ) {
+        allEdges.push({
+          id: `sup:${c.supersedes.id}->${c.id}`,
+          from: `cl:${c.supersedes.id}`,
+          to: `cl:${c.id}`,
+          kind: "supersedes",
+        });
+      }
+    }
+
+    for (const v of visibleViews) {
+      const refs = extractViewRefs(v);
+      const claimEvIds = new Set<number>();
+      for (const cid of refs.claimIds) {
+        if (nodeMap.has(`cl:${cid}`)) {
+          allEdges.push({
+            id: `cit:cl:${cid}->view:${v.id}`,
+            from: `cl:${cid}`,
+            to: `view:${v.id}`,
+            kind: "cites",
+          });
+          const cl = claimById.get(cid);
+          if (cl?.evidenceId.tag === "present") {
+            claimEvIds.add(cl.evidenceId.id);
+          }
+        }
+      }
+      // Only connect raw evidence directly to view if no cited claim already bridges it
+      for (const eid of refs.evidenceIds) {
+        if (!claimEvIds.has(eid) && nodeMap.has(`ev:${eid}`)) {
+          allEdges.push({
+            id: `cit:ev:${eid}->view:${v.id}`,
+            from: `ev:${eid}`,
+            to: `view:${v.id}`,
+            kind: "cites",
+          });
+        }
+      }
+    }
+
+    return {
+      nodes: allNodes,
+      edges: allEdges,
+      colHeaders: headers,
+      graphWidth: Math.max(760, curX - COL_GAP + 48),
+      graphHeight: Math.max(420, maxColBottom + 64),
+    };
+  }, [snapshot, effectiveShowFailed, showSuperseded, showViewsCol]);
+
+  const nodeByKey = useMemo(() => {
+    const m = new Map<string, GraphNode>();
+    for (const n of nodes) m.set(n.key, n);
+    return m;
+  }, [nodes]);
+
+  // Fit graph to viewport cleanly
+  const fitToView = () => {
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 50 || rect.height < 50) return;
+    const pad = 28;
+    const sx = (rect.width - pad * 2) / graphWidth;
+    const sy = (rect.height - pad * 2) / graphHeight;
+    const scale = Math.max(0.45, Math.min(1.05, Math.min(sx, sy)));
+    const x = Math.max(pad, Math.round((rect.width - graphWidth * scale) / 2));
+    const y = Math.max(pad, Math.round((rect.height - graphHeight * scale) / 2));
+    setTransform({ x, y, scale });
+  };
+
+  useEffect(() => {
+    fitToView();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [snapshot?.workspace.id, nodes.length, effectiveShowFailed, showViewsCol]);
+
+  // Determine active focus key (hover takes temporary precedence over selected inspector target)
+  const selectedKey = useMemo(() => {
+    if (!inspectorTarget) return null;
+    if (inspectorTarget.kind === "evidence") return `ev:${inspectorTarget.id}`;
+    if (inspectorTarget.kind === "claim") return `cl:${inspectorTarget.id}`;
+    if (inspectorTarget.kind === "view") return `view:${inspectorTarget.id}`;
+    return null;
+  }, [inspectorTarget]);
+
+  const focusKey = hoveredKey || selectedKey;
+
+  // Compute full transitive upstream + downstream lineage of focusKey
+  const { activeNodes, activeEdges } = useMemo(() => {
+    const aNodes = new Set<string>();
+    const aEdges = new Set<string>();
+    if (!focusKey || !nodeByKey.has(focusKey)) {
+      return { activeNodes: aNodes, activeEdges: aEdges };
+    }
+
+    const outgoing = new Map<string, GraphEdge[]>();
+    const incoming = new Map<string, GraphEdge[]>();
+    for (const e of edges) {
+      outgoing.set(e.from, [...(outgoing.get(e.from) || []), e]);
+      incoming.set(e.to, [...(incoming.get(e.to) || []), e]);
+    }
+
+    aNodes.add(focusKey);
+
+    // Traverse upstream (ancestors)
+    const upQueue = [focusKey];
+    while (upQueue.length > 0) {
+      const cur = upQueue.shift()!;
+      for (const e of incoming.get(cur) || []) {
+        aEdges.add(e.id);
+        if (!aNodes.has(e.from)) {
+          aNodes.add(e.from);
+          upQueue.push(e.from);
+        }
+      }
+    }
+
+    // Traverse downstream (descendants)
+    const downQueue = [focusKey];
+    while (downQueue.length > 0) {
+      const cur = downQueue.shift()!;
+      for (const e of outgoing.get(cur) || []) {
+        aEdges.add(e.id);
+        if (!aNodes.has(e.to)) {
+          aNodes.add(e.to);
+          downQueue.push(e.to);
+        }
+      }
+    }
+
+    return { activeNodes: aNodes, activeEdges: aEdges };
+  }, [focusKey, edges, nodeByKey]);
+
+  const impactSet = useMemo(
+    () => new Set(impactHighlightClaimIds.map(id => `cl:${id}`)),
+    [impactHighlightClaimIds]
+  );
+
+  // Mouse pan / wheel zoom handlers
+  const handleMouseDown = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    // Don't start drag when clicking inside a node button
+    if ((e.target as HTMLElement).closest("[data-graph-node]")) return;
+    dragRef.current = {
+      dragging: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: transform.x,
+      origY: transform.y,
+      moved: false,
+    };
+  };
+
+  const handleMouseMove = (e: React.MouseEvent) => {
+    if (!dragRef.current.dragging) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) dragRef.current.moved = true;
+    setTransform(t => ({
+      ...t,
+      x: dragRef.current.origX + dx,
+      y: dragRef.current.origY + dy,
+    }));
+  };
+
+  const handleMouseUp = () => {
+    if (dragRef.current.dragging && !dragRef.current.moved) {
+      closeInspector();
+    }
+    dragRef.current.dragging = false;
+  };
+
+  const handleWheel = (e: React.WheelEvent) => {
+    e.preventDefault();
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const factor = e.deltaY < 0 ? 1.09 : 0.92;
+    setTransform(t => {
+      const nextScale = Math.max(0.35, Math.min(1.8, t.scale * factor));
+      const ratio = nextScale / t.scale;
+      return {
+        scale: nextScale,
+        x: mx - (mx - t.x) * ratio,
+        y: my - (my - t.y) * ratio,
+      };
+    });
+  };
+
+  const zoomBy = (factor: number) => {
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const cx = rect.width / 2;
+    const cy = rect.height / 2;
+    setTransform(t => {
+      const nextScale = Math.max(0.35, Math.min(1.8, t.scale * factor));
+      const ratio = nextScale / t.scale;
+      return {
+        scale: nextScale,
+        x: cx - (cx - t.x) * ratio,
+        y: cy - (cy - t.y) * ratio,
+      };
+    });
+  };
+
+  if (!snapshot) return null;
+
+  if (snapshot.evidence.length === 0 && snapshot.claims.length === 0) {
+    return (
+      <div className="h-full flex flex-col items-center justify-center p-8 text-center space-y-3">
+        <div className="w-11 h-11 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+          <Database size={22} />
+        </div>
+        <div className="space-y-1 max-w-md">
+          <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-100">
+            No evidence graph yet
+          </h2>
+          <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+            As your MCP agent (or a Script Deck run) queries biomedical tools, submits
+            verified claims, and publishes Notebook views, the complete provenance graph
+            will appear here live.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setWorkbenchTab("canvas")}
+          className="px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+        >
+          View MCP Connection Guide
+        </button>
+      </div>
+    );
+  }
+
+  const edgeStroke = (edge: GraphEdge, highlighted: boolean) => {
+    if (edge.kind === "derives") return highlighted ? "#0d9488" : "#5eead4";
+    if (edge.kind === "premise") return highlighted ? "#0284c7" : "#7dd3fc";
+    if (edge.kind === "cites") return highlighted ? "#6366f1" : "#a5b4fc";
+    if (edge.kind === "supersedes") return "#a1a1aa";
+    // grounds: color by source evidence class
+    const src = nodeByKey.get(edge.from)?.evidence;
+    if (src?.toolClass === "literature") return highlighted ? "#7c3aed" : "#c4b5fd";
+    if (src?.toolClass === "compute") return highlighted ? "#0d9488" : "#5eead4";
+    return highlighted ? "#059669" : "#6ee7b7";
+  };
+
+  return (
+    <div className="relative h-full w-full overflow-hidden select-none bg-[radial-gradient(#e4e4e7_1px,transparent_1px)] dark:bg-[radial-gradient(#27272a_1px,transparent_1px)] [background-size:20px_20px]">
+      {/* Calm Floating Filter Bar (top-left) */}
+      <div className="absolute top-3 left-3 z-20 flex items-center gap-1.5 flex-wrap">
+        {failedOrEmptyCount > 0 && validEvidenceCount > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowFailedEv(v => !v)}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border shadow-sm backdrop-blur transition-colors ${
+              showFailedEv
+                ? "bg-amber-50/95 border-amber-300 text-amber-800 dark:bg-amber-950/80 dark:border-amber-800 dark:text-amber-300"
+                : "bg-white/90 border-zinc-200 text-zinc-600 hover:text-zinc-900 dark:bg-zinc-900/90 dark:border-zinc-700 dark:text-zinc-300"
+            }`}
+          >
+            {showFailedEv ? <Eye size={12} /> : <EyeOff size={12} />}
+            <span>
+              {showFailedEv ? "Showing" : "Hidden"} gaps ({failedOrEmptyCount})
+            </span>
+          </button>
+        )}
+
+        {snapshot.views.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowViewsCol(v => !v)}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border shadow-sm backdrop-blur transition-colors ${
+              showViewsCol
+                ? "bg-indigo-50/95 border-indigo-200 text-indigo-700 dark:bg-indigo-950/80 dark:border-indigo-800 dark:text-indigo-300"
+                : "bg-white/90 border-zinc-200 text-zinc-600 dark:bg-zinc-900/90 dark:border-zinc-700 dark:text-zinc-300"
+            }`}
+          >
+            <FileText size={12} />
+            <span>Views ({snapshot.views.length})</span>
+          </button>
+        )}
+
+        {snapshot.summary.superseded > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowSuperseded(!showSuperseded)}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border shadow-sm backdrop-blur transition-colors ${
+              showSuperseded
+                ? "bg-zinc-200/90 border-zinc-400 text-zinc-800 dark:bg-zinc-800 dark:border-zinc-600 dark:text-zinc-200"
+                : "bg-white/90 border-zinc-200 text-zinc-500 dark:bg-zinc-900/90 dark:border-zinc-700 dark:text-zinc-400"
+            }`}
+          >
+            <History size={12} />
+            <span>History ({snapshot.summary.superseded})</span>
+          </button>
+        )}
+
+        <span className="hidden md:inline-block px-2.5 py-1 rounded-full text-[11px] text-zinc-400 bg-white/75 dark:bg-zinc-900/75 border border-zinc-200/60 dark:border-zinc-800 backdrop-blur">
+          Hover to trace lineage · Click any node to inspect
+        </span>
+      </div>
+
+      {/* Floating Zoom / Fit Controls (bottom-right) */}
+      <div className="absolute bottom-3 right-3 z-20 flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white/95 dark:bg-zinc-900/95 shadow-sm p-1 backdrop-blur">
+        <button
+          type="button"
+          onClick={() => zoomBy(0.85)}
+          title="Zoom out"
+          className="p-1.5 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+        >
+          <ZoomOut size={13} />
+        </button>
+        <span className="px-1.5 text-[10px] font-mono text-zinc-500 min-w-[38px] text-center">
+          {Math.round(transform.scale * 100)}%
+        </span>
+        <button
+          type="button"
+          onClick={() => zoomBy(1.18)}
+          title="Zoom in"
+          className="p-1.5 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+        >
+          <ZoomIn size={13} />
+        </button>
+        <div className="w-px h-4 bg-zinc-200 dark:bg-zinc-700 mx-0.5" />
+        <button
+          type="button"
+          onClick={fitToView}
+          title="Fit graph to view"
+          className="p-1.5 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+        >
+          <Maximize2 size={13} />
+        </button>
+      </div>
+
+      {/* Interactive Pan/Zoom Surface */}
+      <div
+        ref={containerRef}
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={handleMouseUp}
+        onMouseLeave={() => {
+          dragRef.current.dragging = false;
+        }}
+        onWheel={handleWheel}
+        className="h-full w-full cursor-grab active:cursor-grabbing"
+      >
+        <div
+          style={{
+            transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})`,
+            transformOrigin: "0 0",
+            width: graphWidth,
+            height: graphHeight,
+          }}
+          className="relative"
+        >
+          {/* Column headers */}
+          {colHeaders.map(h => (
+            <div
+              key={h.col}
+              style={{ left: h.x, top: 8 }}
+              className="absolute flex items-center gap-1.5 text-[11px] font-semibold text-zinc-400 dark:text-zinc-500 tracking-wide uppercase pointer-events-none"
+            >
+              <span>{h.label}</span>
+              <span className="font-mono text-[10px] px-1.5 py-0.2 rounded-full bg-zinc-200/70 dark:bg-zinc-800 text-zinc-500">
+                {h.count}
+              </span>
+            </div>
+          ))}
+
+          {/* SVG Curved Edges Layer */}
+          <svg
+            width={graphWidth}
+            height={graphHeight}
+            className="absolute inset-0 pointer-events-none overflow-visible"
+          >
+            <defs>
+              <marker
+                id="arrow-muted"
+                viewBox="0 0 10 10"
+                refX="8"
+                refY="5"
+                markerWidth="5"
+                markerHeight="5"
+                orient="auto-start-reverse"
+              >
+                <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="currentColor" />
+              </marker>
+            </defs>
+
+            {edges.map(edge => {
+              const from = nodeByKey.get(edge.from);
+              const to = nodeByKey.get(edge.to);
+              if (!from || !to) return null;
+
+              const x1 = from.x + from.width;
+              const y1 = from.y + from.height / 2;
+              const x2 = to.x;
+              const y2 = to.y + to.height / 2;
+              const dx = Math.max(44, (x2 - x1) * 0.48);
+              const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+
+              const isFocusActive = focusKey !== null;
+              const isHighlighted = isFocusActive && activeEdges.has(edge.id);
+              const isDimmed = isFocusActive && !isHighlighted;
+              const stroke = edgeStroke(edge, isHighlighted);
+
+              return (
+                <path
+                  key={edge.id}
+                  d={d}
+                  fill="none"
+                  stroke={stroke}
+                  strokeWidth={isHighlighted ? 2.5 : 1.5}
+                  strokeDasharray={
+                    edge.kind === "derives" || edge.kind === "supersedes"
+                      ? "5 4"
+                      : undefined
+                  }
+                  opacity={isDimmed ? 0.1 : isHighlighted ? 0.95 : 0.6}
+                  className="transition-all duration-150"
+                />
+              );
+            })}
+          </svg>
+
+          {/* HTML Nodes Layer */}
+          {nodes.map(node => {
+            const isSelected = selectedKey === node.key;
+            const isFocusActive = focusKey !== null;
+            const isHighlighted = isFocusActive && activeNodes.has(node.key);
+            const isDimmed = isFocusActive && !isHighlighted;
+            const isImpacted = impactSet.has(node.key);
+            const ann = annotationCounts.get(node.key);
+
+            if (node.kind === "evidence" && node.evidence) {
+              const ev = node.evidence;
+              const { server, tool } = shortToolName(ev.meta.toolName);
+              const isBroken = ev.status !== "valid";
+              const accentBorder =
+                ev.status === "error" || ev.status === "retracted"
+                  ? "border-rose-300 dark:border-rose-800/80"
+                  : ev.status === "empty"
+                    ? "border-dashed border-zinc-300 dark:border-zinc-700"
+                    : ev.toolClass === "literature"
+                      ? "border-violet-300/90 dark:border-violet-800"
+                      : ev.toolClass === "compute"
+                        ? "border-teal-300/90 dark:border-teal-800"
+                        : "border-emerald-300/90 dark:border-emerald-800";
+
+              return (
+                <button
+                  key={node.key}
+                  data-graph-node
+                  type="button"
+                  onMouseEnter={() => setHoveredKey(node.key)}
+                  onMouseLeave={() => setHoveredKey(null)}
+                  onClick={e => {
+                    e.stopPropagation();
+                    focusEvidence(ev.id, null);
+                  }}
+                  style={{
+                    left: node.x,
+                    top: node.y,
+                    width: node.width,
+                    height: node.height,
+                  }}
+                  className={`absolute text-left rounded-xl border bg-white dark:bg-zinc-900 px-3 py-2 shadow-sm transition-all duration-150 flex flex-col justify-between ${accentBorder} ${
+                    isSelected
+                      ? "ring-2 ring-emerald-500 shadow-md"
+                      : isHighlighted
+                        ? "ring-1 ring-emerald-400/70 shadow"
+                        : "hover:shadow-md hover:border-zinc-400 dark:hover:border-zinc-600"
+                  } ${isDimmed ? "opacity-25" : isBroken ? "opacity-75" : "opacity-100"}`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="font-mono text-xs font-bold text-zinc-900 dark:text-zinc-100">
+                        {ev.label}
+                      </span>
+                      <span className="text-[10px] font-medium px-1.5 py-0.2 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 truncate">
+                        {server}
+                      </span>
+                    </div>
+                    <span
+                      className={`text-[9px] font-semibold uppercase px-1.5 py-0.2 rounded-full flex-shrink-0 ${
+                        ev.status === "valid"
+                          ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                          : ev.status === "empty"
+                            ? "bg-zinc-200/80 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
+                            : "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                      }`}
+                    >
+                      {ev.status}
+                    </span>
+                  </div>
+
+                  <div className="text-[11px] font-mono text-zinc-600 dark:text-zinc-300 truncate">
+                    {tool}
+                  </div>
+
+                  <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                    <span className="truncate capitalize">{ev.toolClass}</span>
+                    {ann && (
+                      <span
+                        className={`inline-flex items-center gap-0.5 px-1.5 rounded-full text-[9px] font-semibold ${
+                          ann.disputed
+                            ? "bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300"
+                            : "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"
+                        }`}
+                      >
+                        <MessageSquare size={8} />
+                        {ann.open}
+                      </span>
+                    )}
+                  </div>
+                </button>
+              );
+            }
+
+            if (node.kind === "claim" && node.claim) {
+              const c = node.claim;
+              return (
+                <button
+                  key={node.key}
+                  data-graph-node
+                  type="button"
+                  onMouseEnter={() => setHoveredKey(node.key)}
+                  onMouseLeave={() => setHoveredKey(null)}
+                  onClick={e => {
+                    e.stopPropagation();
+                    focusClaim(c.id, false);
+                  }}
+                  style={{
+                    left: node.x,
+                    top: node.y,
+                    width: node.width,
+                    height: node.height,
+                  }}
+                  className={`absolute text-left rounded-xl border bg-white dark:bg-zinc-900 px-3 py-2 shadow-sm transition-all duration-150 flex flex-col justify-between ${
+                    isImpacted
+                      ? "border-rose-500 ring-2 ring-rose-500/60 bg-rose-50/70 dark:bg-rose-950/40"
+                      : isSelected
+                        ? "border-emerald-500 ring-2 ring-emerald-500/50 shadow-md"
+                        : isHighlighted
+                          ? "border-sky-400/80 ring-1 ring-sky-400/50 shadow"
+                          : "border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 hover:shadow-md"
+                  } ${isDimmed ? "opacity-25" : "opacity-100"}`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1.5">
+                      {claimStatusDot(c.status)}
+                      <span className="font-mono text-xs font-bold text-zinc-900 dark:text-zinc-100">
+                        {c.label}
+                      </span>
+                      <span className="text-[10px] text-zinc-400 capitalize">
+                        {c.effectiveKind}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {isImpacted && (
+                        <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded-full bg-rose-600 text-white">
+                          breaks
+                        </span>
+                      )}
+                      {ann && (
+                        <span
+                          className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[9px] font-semibold ${
+                            ann.disputed
+                              ? "bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300"
+                              : "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"
+                          }`}
+                        >
+                          <MessageSquare size={8} />
+                          {ann.open}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] leading-snug text-zinc-700 dark:text-zinc-200 line-clamp-3">
+                    {c.meta.statement}
+                  </p>
+
+                  <div className="flex items-center justify-between text-[10px] text-zinc-400 font-mono">
+                    <span className="truncate">
+                      {c.evidenceId.tag === "present" ? `E${c.evidenceId.id + 1}` : ""}
+                      {c.premises.length > 0
+                        ? `${c.evidenceId.tag === "present" ? " · " : ""}${c.premises
+                            .map(p => `C${p + 1}`)
+                            .join(", ")}`
+                        : ""}
+                    </span>
+                    {c.meta.sourceIds && c.meta.sourceIds.length > 0 && (
+                      <span className="text-violet-500 dark:text-violet-400 truncate max-w-[110px]">
+                        {c.meta.sourceIds[0]}
+                        {c.meta.sourceIds.length > 1
+                          ? ` +${c.meta.sourceIds.length - 1}`
+                          : ""}
+                      </span>
+                    )}
+                  </div>
+                </button>
+              );
+            }
+
+            if (node.kind === "view" && node.view) {
+              const v = node.view;
+              return (
+                <button
+                  key={node.key}
+                  data-graph-node
+                  type="button"
+                  onMouseEnter={() => setHoveredKey(node.key)}
+                  onMouseLeave={() => setHoveredKey(null)}
+                  onClick={e => {
+                    e.stopPropagation();
+                    inspectView(v.id);
+                  }}
+                  style={{
+                    left: node.x,
+                    top: node.y,
+                    width: node.width,
+                    height: node.height,
+                  }}
+                  className={`absolute text-left rounded-xl border bg-white dark:bg-zinc-900 px-3 py-2 shadow-sm transition-all duration-150 flex flex-col justify-between ${
+                    isSelected
+                      ? "border-indigo-500 ring-2 ring-indigo-500/40 shadow-md"
+                      : isHighlighted
+                        ? "border-indigo-400 ring-1 ring-indigo-400/40 shadow"
+                        : "border-indigo-200/80 dark:border-indigo-900/80 hover:border-indigo-400 hover:shadow-md"
+                  } ${isDimmed ? "opacity-25" : "opacity-100"}`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
+                      {viewKindIcon(v.kind)}
+                      {v.kind}
+                    </span>
+                    {ann && (
+                      <span className="inline-flex items-center gap-0.5 px-1.5 rounded-full text-[9px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                        <MessageSquare size={8} />
+                        {ann.open}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs font-semibold text-zinc-800 dark:text-zinc-100 line-clamp-2 leading-snug">
+                    {v.title}
+                  </div>
+                </button>
+              );
+            }
+
+            return null;
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,23 +1,21 @@
+import { useEffect, useState } from "react";
 import {
-  LayoutDashboard,
+  GitBranch,
+  BookOpen,
   ShieldCheck,
   ShieldAlert,
   FileSearch,
-  GitBranch,
-  Database,
   Code2,
-  Shield,
-  Lock,
   MessageSquare,
   PanelRightClose,
-  Radio,
+  Pencil,
+  Check,
 } from "lucide-react";
 import { summarizeLedger } from "../../../core/src/ops.ts";
 import { useWorkspaceStore } from "../stores/workspaceStore.ts";
-import { KIND_BADGE } from "../lib/epistemic-ui.ts";
+import EvidenceGraph from "./workbench/EvidenceGraph.tsx";
 import CanvasTab from "./workbench/CanvasTab.tsx";
 import ClaimsTab from "./workbench/ClaimsTab.tsx";
-import DagTab from "./workbench/DagTab.tsx";
 import EvidenceTab from "./workbench/EvidenceTab.tsx";
 import ScriptsTab from "./workbench/ScriptsTab.tsx";
 import type { WorkbenchTab } from "../types.ts";
@@ -29,14 +27,27 @@ export default function WorkbenchPane() {
   const liveConnected = useWorkspaceStore(s => s.liveConnected);
   const chatDrawerOpen = useWorkspaceStore(s => s.chatDrawerOpen);
   const setChatDrawerOpen = useWorkspaceStore(s => s.setChatDrawerOpen);
-  const setRepairMode = useWorkspaceStore(s => s.setRepairMode);
+  const renameWorkspace = useWorkspaceStore(s => s.renameWorkspace);
 
-  // Computed directly via the LemmaScript/Dafny-verified core (zero drift!)
+  const [editingName, setEditingName] = useState(false);
+  const [draftName, setDraftName] = useState("");
+
+  useEffect(() => {
+    setEditingName(false);
+  }, [snapshot?.workspace.id]);
+
+  // Computed directly via the LemmaScript/Dafny-verified core
   const summary = snapshot ? summarizeLedger(snapshot.ledger.claims) : null;
-  const repairMode = snapshot?.workspace.repairMode ?? "assisted";
   const openAnnotationCount = (snapshot?.annotations || []).filter(
     a => a.status === "open"
   ).length;
+
+  const commitRename = async () => {
+    setEditingName(false);
+    if (draftName.trim() && draftName.trim() !== snapshot?.workspace.name) {
+      await renameWorkspace(draftName.trim());
+    }
+  };
 
   const tabs: Array<{
     id: WorkbenchTab;
@@ -45,21 +56,21 @@ export default function WorkbenchPane() {
     icon: React.ReactNode;
   }> = [
     {
+      id: "graph",
+      label: "Graph",
+      icon: <GitBranch size={13} />,
+    },
+    {
       id: "canvas",
-      label: "Canvas",
+      label: "Notebook",
       count: snapshot?.views.length ?? 0,
-      icon: <LayoutDashboard size={13} />,
+      icon: <BookOpen size={13} />,
     },
     {
       id: "claims",
       label: "Claims",
       count: summary?.totalActive ?? 0,
       icon: <ShieldCheck size={13} />,
-    },
-    {
-      id: "dag",
-      label: "DAG",
-      icon: <GitBranch size={13} />,
     },
     {
       id: "evidence",
@@ -70,214 +81,154 @@ export default function WorkbenchPane() {
     {
       id: "scripts",
       label: "Scripts",
-      count: snapshot?.scripts.length ?? 0,
       icon: <Code2 size={13} />,
     },
   ];
 
   return (
-    <section className="flex-1 min-w-0 flex flex-col bg-zinc-50/50 dark:bg-zinc-950/60">
-      {/* Top Bar: Workspace Name + Live MCP Indicator + Repair Mode + Chat Drawer Toggle */}
-      <div className="px-4 py-2.5 border-b border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 space-y-2">
-        <div className="flex items-center justify-between gap-3 flex-wrap">
-          <div className="flex items-center gap-2 min-w-0">
-            {summary?.hasFailures ? (
-              <ShieldAlert size={15} className="text-rose-500 flex-shrink-0" />
-            ) : (
-              <ShieldCheck size={15} className="text-emerald-500 flex-shrink-0" />
-            )}
-            <h1 className="text-sm font-semibold truncate">
-              {snapshot?.workspace.name || "Loading..."}
-            </h1>
-            <span
-              title={
-                liveConnected
-                  ? "Connected to live MCP & workspace SSE stream (http://localhost:3002/mcp)"
-                  : "Reconnecting to live workspace event stream..."
-              }
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border ${
-                liveConnected
-                  ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800"
-                  : "bg-zinc-100 text-zinc-500 border-zinc-200 dark:bg-zinc-800 dark:text-zinc-400 dark:border-zinc-700"
-              }`}
+    <section className="flex-1 min-w-0 flex flex-col bg-zinc-50/40 dark:bg-zinc-950">
+      {/* Single Calm Top Header Bar */}
+      <header className="h-13 px-4 py-2 border-b border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/80 flex items-center justify-between gap-3">
+        {/* Left: Workspace Title (click to rename) + quiet health & MCP live dot */}
+        <div className="flex items-center gap-2.5 min-w-0">
+          {editingName ? (
+            <form
+              onSubmit={e => {
+                e.preventDefault();
+                commitRename();
+              }}
+              className="flex items-center gap-1"
             >
-              <Radio
-                size={10}
-                className={liveConnected ? "text-emerald-500 animate-pulse" : ""}
+              <input
+                type="text"
+                value={draftName}
+                onChange={e => setDraftName(e.target.value)}
+                onBlur={commitRename}
+                autoFocus
+                className="text-sm font-semibold rounded-md border border-emerald-400 bg-white dark:bg-zinc-950 px-2 py-0.5 focus:outline-none w-48"
               />
-              {liveConnected ? "MCP Live" : "Offline"}
-            </span>
-            {openAnnotationCount > 0 && (
               <button
-                type="button"
-                onClick={() => setTab("canvas")}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 hover:brightness-95"
-                title="Open reviewer annotations waiting for the agent"
+                type="submit"
+                className="p-1 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
               >
-                {openAnnotationCount} note{openAnnotationCount !== 1 ? "s" : ""}
+                <Check size={13} />
               </button>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2 flex-shrink-0">
-            {/* Assisted vs Strict Audit mode toggle */}
-            <div className="inline-flex rounded-lg border border-zinc-200 dark:border-zinc-700 p-0.5 text-[11px] bg-zinc-50 dark:bg-zinc-900">
-              <button
-                type="button"
-                onClick={() => setRepairMode("assisted")}
-                title="Allow up to 2 bounded supersession repairs with full audit trail"
-                className={`flex items-center gap-1 px-2 py-0.5 rounded-md transition-colors ${
-                  repairMode === "assisted"
-                    ? "bg-white dark:bg-zinc-800 text-emerald-700 dark:text-emerald-300 shadow-sm font-medium"
-                    : "text-zinc-500"
-                }`}
-              >
-                <Shield size={11} />
-                Assisted
-              </button>
-              <button
-                type="button"
-                onClick={() => setRepairMode("strict")}
-                title="Strict audit mode: 0 in-loop repairs (first claim submission is final)"
-                className={`flex items-center gap-1 px-2 py-0.5 rounded-md transition-colors ${
-                  repairMode === "strict"
-                    ? "bg-white dark:bg-zinc-800 text-amber-700 dark:text-amber-300 shadow-sm font-medium"
-                    : "text-zinc-500"
-                }`}
-              >
-                <Lock size={11} />
-                Strict Audit
-              </button>
-            </div>
-
-            {/* Collapsible Chat Drawer button */}
+            </form>
+          ) : (
             <button
               type="button"
-              onClick={() => setChatDrawerOpen(!chatDrawerOpen)}
-              title={
-                chatDrawerOpen
-                  ? "Collapse built-in chat drawer"
-                  : "Open built-in chat drawer"
-              }
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
-                chatDrawerOpen
-                  ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
-                  : "border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              onClick={() => {
+                setDraftName(snapshot?.workspace.name || "");
+                setEditingName(true);
+              }}
+              title="Click to rename workspace"
+              className="group flex items-center gap-1.5 min-w-0 text-left"
+            >
+              <h1 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate max-w-[220px]">
+                {snapshot?.workspace.name || "Loading..."}
+              </h1>
+              <Pencil
+                size={11}
+                className="text-zinc-400 opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0"
+              />
+            </button>
+          )}
+
+          {/* Quiet live indicator dot */}
+          <span
+            title={
+              liveConnected
+                ? "Live MCP connected (http://localhost:3002/mcp)"
+                : "Reconnecting to live stream..."
+            }
+            className={`w-2 h-2 rounded-full flex-shrink-0 ${
+              liveConnected ? "bg-emerald-500" : "bg-zinc-300 dark:bg-zinc-700"
+            }`}
+          />
+
+          {/* Compact verified health pill */}
+          {summary && summary.totalActive > 0 && (
+            <span
+              title={`${summary.certified} certified, ${summary.inferred} inferred, ${summary.unverified} unverified, ${summary.premiseFailed + summary.rejected} failed`}
+              className={`hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                summary.hasFailures
+                  ? "bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300"
+                  : "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
               }`}
             >
-              {chatDrawerOpen ? (
-                <>
-                  <PanelRightClose size={13} />
-                  <span>Hide Chat</span>
-                </>
+              {summary.hasFailures ? (
+                <ShieldAlert size={11} />
               ) : (
-                <>
-                  <MessageSquare size={13} />
-                  <span>Chat</span>
-                  {(snapshot?.messages.length ?? 0) > 0 && (
-                    <span className="text-[10px] font-mono px-1 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500">
-                      {snapshot?.messages.length}
-                    </span>
-                  )}
-                </>
+                <ShieldCheck size={11} />
               )}
+              {summary.hasFailures
+                ? `${summary.premiseFailed + summary.rejected} issue${
+                    summary.premiseFailed + summary.rejected !== 1 ? "s" : ""
+                  }`
+                : `${summary.certified}/${summary.totalActive} verified`}
+            </span>
+          )}
+
+          {openAnnotationCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setTab("canvas")}
+              className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+              title="Open reviewer notes waiting for your MCP agent"
+            >
+              {openAnnotationCount} open note{openAnnotationCount !== 1 ? "s" : ""}
             </button>
-          </div>
+          )}
         </div>
 
-        {/* Verified status + warrant-ratio strip */}
-        {summary && (
-          <div className="flex items-center justify-between gap-2 flex-wrap text-[10px]">
-            <div className="flex items-center gap-1.5 flex-wrap font-medium">
-              <span className="inline-flex items-center gap-1 text-zinc-500 font-mono mr-1">
-                <Database size={11} className="text-zinc-400" />
-                {snapshot?.evidence.length ?? 0} ev · {summary.totalActive} active
-              </span>
-              <span className="text-emerald-600 dark:text-emerald-400">
-                {summary.certified} certified
-              </span>
-              {summary.inferred > 0 && (
-                <span className="text-sky-600 dark:text-sky-400">
-                  · {summary.inferred} inferred
-                </span>
-              )}
-              {summary.unverified > 0 && (
-                <span className="text-amber-600 dark:text-amber-400">
-                  · {summary.unverified} unverified
-                </span>
-              )}
-              {summary.premiseFailed > 0 && (
-                <span className="text-rose-600 dark:text-rose-400">
-                  · {summary.premiseFailed} premise-failed
-                </span>
-              )}
-              {summary.rejected > 0 && (
-                <span className="text-red-600 dark:text-red-400">
-                  · {summary.rejected} rejected
-                </span>
-              )}
-              {summary.retracted > 0 && (
-                <span className="text-zinc-500">
-                  · {summary.retracted} retracted
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1 flex-wrap">
-              {(
-                [
-                  ["observed", summary.observed],
-                  ["declared", summary.declared],
-                  ["derived", summary.derived],
-                  ["marked", summary.marked],
-                ] as const
-              ).map(([kind, count]) =>
-                count > 0 ? (
-                  <span
-                    key={kind}
-                    className={`text-[9px] font-semibold px-1.5 py-0.2 rounded ${KIND_BADGE[kind]}`}
-                  >
-                    {count} {kind}
+        {/* Center: Clean Segmented View Switcher */}
+        <nav className="inline-flex items-center rounded-lg bg-zinc-100/90 dark:bg-zinc-800/80 p-0.5 gap-0.5">
+          {tabs.map(t => {
+            const active = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs transition-all ${
+                  active
+                    ? "bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 font-semibold shadow-sm"
+                    : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                }`}
+              >
+                {t.icon}
+                <span>{t.label}</span>
+                {t.count !== undefined && t.count > 0 && (
+                  <span className="text-[10px] font-mono text-zinc-400">
+                    {t.count}
                   </span>
-                ) : null
-              )}
-            </div>
-          </div>
-        )}
-      </div>
+                )}
+              </button>
+            );
+          })}
+        </nav>
 
-      {/* Tab switcher */}
-      <div className="px-4 pt-1.5 border-b border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 flex items-center gap-1 overflow-x-auto">
-        {tabs.map(t => {
-          const active = tab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs border-b-2 transition-colors flex-shrink-0 ${
-                active
-                  ? "border-emerald-500 text-emerald-700 dark:text-emerald-300 font-semibold"
-                  : "border-transparent text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
-              }`}
-            >
-              {t.icon}
-              <span>{t.label}</span>
-              {t.count !== undefined && t.count > 0 && (
-                <span className="text-[10px] font-mono px-1 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500">
-                  {t.count}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+        {/* Right: Quiet Chat Drawer Toggle */}
+        <button
+          type="button"
+          onClick={() => setChatDrawerOpen(!chatDrawerOpen)}
+          title={chatDrawerOpen ? "Hide built-in chat" : "Open built-in chat"}
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors flex-shrink-0 ${
+            chatDrawerOpen
+              ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
+              : "border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800"
+          }`}
+        >
+          {chatDrawerOpen ? <PanelRightClose size={13} /> : <MessageSquare size={13} />}
+          <span className="hidden md:inline">Chat</span>
+        </button>
+      </header>
 
-      {/* Active tab content */}
+      {/* Main Content Surface */}
       <div className="flex-1 min-h-0 overflow-hidden">
+        {tab === "graph" && <EvidenceGraph />}
         {tab === "canvas" && <CanvasTab />}
         {tab === "claims" && <ClaimsTab />}
-        {tab === "dag" && <DagTab />}
         {tab === "evidence" && <EvidenceTab />}
         {tab === "scripts" && <ScriptsTab />}
       </div>

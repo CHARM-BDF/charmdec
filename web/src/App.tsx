@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import Sidebar from "./components/Sidebar.tsx";
 import ChatPane from "./components/ChatPane.tsx";
 import WorkbenchPane from "./components/WorkbenchPane.tsx";
+import InspectorDrawer from "./components/InspectorDrawer.tsx";
 import SettingsModal from "./components/SettingsModal.tsx";
 import { useWorkspaceStore } from "./stores/workspaceStore.ts";
 
@@ -9,6 +10,7 @@ export default function App() {
   const bootstrap = useWorkspaceStore(s => s.bootstrap);
   const theme = useWorkspaceStore(s => s.settings?.theme ?? "system");
   const chatDrawerOpen = useWorkspaceStore(s => s.chatDrawerOpen);
+  const inspectorOpen = useWorkspaceStore(s => s.inspectorTarget !== null);
 
   useEffect(() => {
     bootstrap();
@@ -31,6 +33,7 @@ export default function App() {
       <Sidebar />
       <main className="flex-1 flex min-w-0 overflow-hidden">
         <WorkbenchPane />
+        {inspectorOpen && <InspectorDrawer />}
         {chatDrawerOpen && <ChatPane />}
       </main>
       <SettingsModal />

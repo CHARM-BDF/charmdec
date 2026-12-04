@@ -287,4 +287,13 @@ export interface McpServerStatus {
   error?: string;
 }
 
-export type WorkbenchTab = "canvas" | "claims" | "dag" | "evidence" | "scripts";
+export type WorkbenchTab = "graph" | "canvas" | "claims" | "evidence" | "scripts";
+
+export type InspectorTarget =
+  | { kind: "claim"; id: number }
+  | {
+      kind: "evidence";
+      id: number;
+      span?: { startOffset: number; endOffset: number } | null;
+    }
+  | { kind: "view"; id: string };

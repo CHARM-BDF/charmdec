@@ -49,6 +49,7 @@ export default function ClaimsTab() {
   const focusClaim = useWorkspaceStore(s => s.focusClaim);
   const setImpactHighlight = useWorkspaceStore(s => s.setImpactHighlight);
   const retractClaim = useWorkspaceStore(s => s.retractClaim);
+  const setRepairMode = useWorkspaceStore(s => s.setRepairMode);
 
   const [kindFilter, setKindFilter] = useState<ClaimKind | "all">("all");
   const [statusFilter, setStatusFilter] = useState<ClaimStatus | "all">("all");
@@ -99,15 +100,41 @@ export default function ClaimsTab() {
           </select>
         </div>
 
-        <label className="flex items-center gap-1.5 text-zinc-500 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={showSuperseded}
-            onChange={e => setShowSuperseded(e.target.checked)}
-            className="rounded border-zinc-300"
-          />
-          Audit trail ({snapshot.summary.superseded} superseded)
-        </label>
+        <div className="flex items-center gap-3 flex-wrap">
+          <div className="inline-flex rounded-md border border-zinc-200 dark:border-zinc-700 p-0.5 bg-white dark:bg-zinc-950 text-[10px]">
+            <button
+              type="button"
+              onClick={() => setRepairMode("assisted")}
+              className={`px-1.5 py-0.5 rounded ${
+                snapshot.workspace.repairMode === "assisted"
+                  ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 font-semibold"
+                  : "text-zinc-500"
+              }`}
+            >
+              Assisted
+            </button>
+            <button
+              type="button"
+              onClick={() => setRepairMode("strict")}
+              className={`px-1.5 py-0.5 rounded ${
+                snapshot.workspace.repairMode === "strict"
+                  ? "bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 font-semibold"
+                  : "text-zinc-500"
+              }`}
+            >
+              Strict Audit
+            </button>
+          </div>
+          <label className="flex items-center gap-1.5 text-zinc-500 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={showSuperseded}
+              onChange={e => setShowSuperseded(e.target.checked)}
+              className="rounded border-zinc-300"
+            />
+            Audit trail ({snapshot.summary.superseded} superseded)
+          </label>
+        </div>
       </div>
 
       {/* Claims list */}

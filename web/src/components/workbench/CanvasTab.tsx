@@ -12,8 +12,8 @@ import {
   Code2,
   MessageSquare,
   Radio,
-  CheckCheck,
   Sparkles,
+  MessageSquarePlus,
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 import { STATUS_BADGE } from "../../lib/epistemic-ui.ts";
@@ -37,35 +37,35 @@ const VIEW_KIND_META: Record<
 > = {
   table: {
     label: "Table",
-    icon: <Table2 size={13} />,
+    icon: <Table2 size={12} />,
     badge: "bg-sky-100 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300",
   },
   matrix: {
-    label: "Evidence Matrix",
-    icon: <Grid3X3 size={13} />,
+    label: "Matrix",
+    icon: <Grid3X3 size={12} />,
     badge: "bg-violet-100 text-violet-800 dark:bg-violet-950/70 dark:text-violet-300",
   },
   brief: {
-    label: "Research Brief",
-    icon: <FileText size={13} />,
+    label: "Brief",
+    icon: <FileText size={12} />,
     badge: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300",
   },
   chart: {
     label: "Chart",
-    icon: <BarChart3 size={13} />,
+    icon: <BarChart3 size={12} />,
     badge: "bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300",
   },
 };
 
 const MATRIX_CELL_STYLE: Record<MatrixCellSpec["polarity"], string> = {
   supports:
-    "bg-emerald-50/90 border-emerald-200 text-emerald-900 dark:bg-emerald-950/40 dark:border-emerald-900 dark:text-emerald-200",
+    "bg-emerald-50/70 border-emerald-200/80 text-emerald-950 dark:bg-emerald-950/30 dark:border-emerald-900/70 dark:text-emerald-200",
   refutes:
-    "bg-rose-50/90 border-rose-200 text-rose-900 dark:bg-rose-950/40 dark:border-rose-900 dark:text-rose-200",
+    "bg-rose-50/70 border-rose-200/80 text-rose-950 dark:bg-rose-950/30 dark:border-rose-900/70 dark:text-rose-200",
   mixed:
-    "bg-amber-50/90 border-amber-200 text-amber-900 dark:bg-amber-950/40 dark:border-amber-900 dark:text-amber-200",
+    "bg-amber-50/70 border-amber-200/80 text-amber-950 dark:bg-amber-950/30 dark:border-amber-900/70 dark:text-amber-200",
   gap:
-    "bg-zinc-50 border-dashed border-zinc-300 text-zinc-500 dark:bg-zinc-900/50 dark:border-zinc-700 dark:text-zinc-400",
+    "bg-zinc-50/80 border-dashed border-zinc-200 text-zinc-500 dark:bg-zinc-900/40 dark:border-zinc-800 dark:text-zinc-400",
 };
 
 function isBackingBroken(
@@ -99,6 +99,7 @@ function BackingChips({
   claimById,
   onFocusEvidence,
   onFocusClaim,
+  mutedGap = false,
 }: {
   evidenceIds?: number[];
   claimIds?: number[];
@@ -106,6 +107,7 @@ function BackingChips({
   claimById: Map<number, HydratedClaim>;
   onFocusEvidence: (id: number) => void;
   onFocusClaim: (id: number) => void;
+  mutedGap?: boolean;
 }) {
   const hasEv = evidenceIds && evidenceIds.length > 0;
   const hasCl = claimIds && claimIds.length > 0;
@@ -125,7 +127,7 @@ function BackingChips({
             onClick={() => onFocusClaim(cid)}
             title={
               c
-                ? `[${c.effectiveKind} · ${c.status}] ${c.meta.statement}`
+                ? `Click to inspect ${c.label}: ${c.meta.statement}`
                 : `Missing claim C${cid + 1}`
             }
             className={`px-1.5 py-0.2 rounded font-mono text-[10px] font-semibold hover:brightness-95 transition ${cls}`}
@@ -144,13 +146,15 @@ function BackingChips({
             onClick={() => onFocusEvidence(eid)}
             title={
               ev
-                ? `${ev.label} · ${ev.meta.toolName} (${ev.status})`
+                ? `Click to inspect ${ev.label} · ${ev.meta.toolName} (${ev.status})`
                 : `Missing evidence E${eid + 1}`
             }
             className={`px-1.5 py-0.2 rounded font-mono text-[10px] font-semibold transition ${
-              broken
-                ? "bg-rose-100 text-rose-700 line-through dark:bg-rose-950/70 dark:text-rose-300"
-                : "bg-teal-500/15 text-teal-700 dark:text-teal-300 hover:bg-teal-500/25"
+              mutedGap
+                ? "bg-zinc-200/70 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400 hover:bg-zinc-300/70"
+                : broken
+                  ? "bg-rose-100 text-rose-700 line-through dark:bg-rose-950/70 dark:text-rose-300"
+                  : "bg-teal-500/12 text-teal-700 dark:text-teal-300 hover:bg-teal-500/20"
             }`}
           >
             E{eid + 1}
@@ -206,11 +210,11 @@ function TableViewRenderer({
     <div className="overflow-x-auto">
       <table className="w-full text-xs border-collapse">
         <thead>
-          <tr className="border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/80 dark:bg-zinc-900/60">
+          <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400">
             {(spec.columns || []).map(col => (
               <th
                 key={col.key}
-                className={`px-3 py-2 font-semibold text-zinc-600 dark:text-zinc-300 select-none ${
+                className={`px-3 py-2.5 font-medium select-none ${
                   col.numeric ? "text-right" : "text-left"
                 }`}
               >
@@ -220,13 +224,11 @@ function TableViewRenderer({
                   className="inline-flex items-center gap-1 hover:text-zinc-900 dark:hover:text-white"
                 >
                   <span>{col.label}</span>
-                  <ArrowUpDown size={11} className="opacity-50" />
+                  <ArrowUpDown size={11} className="opacity-45" />
                 </button>
               </th>
             ))}
-            <th className="px-3 py-2 text-left font-semibold text-zinc-600 dark:text-zinc-300">
-              Backing
-            </th>
+            <th className="px-3 py-2.5 text-left font-medium">Sources</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
@@ -243,7 +245,7 @@ function TableViewRenderer({
                 className={
                   broken
                     ? "bg-rose-50/60 dark:bg-rose-950/20 opacity-80"
-                    : "hover:bg-zinc-50/80 dark:hover:bg-zinc-900/40"
+                    : "hover:bg-zinc-50/70 dark:hover:bg-zinc-900/40"
                 }
               >
                 {(spec.columns || []).map(col => {
@@ -251,7 +253,7 @@ function TableViewRenderer({
                   return (
                     <td
                       key={col.key}
-                      className={`px-3 py-2 align-top ${
+                      className={`px-3 py-2.5 align-top ${
                         col.numeric ? "text-right font-mono" : "text-left"
                       } ${broken ? "line-through decoration-rose-400/70" : ""}`}
                     >
@@ -265,7 +267,7 @@ function TableViewRenderer({
                     </td>
                   );
                 })}
-                <td className="px-3 py-2 align-top space-y-1">
+                <td className="px-3 py-2.5 align-top space-y-1">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <BackingChips
                       evidenceIds={row.evidenceIds}
@@ -278,12 +280,12 @@ function TableViewRenderer({
                     {broken && (
                       <span className="inline-flex items-center gap-0.5 text-[9px] font-semibold uppercase px-1.5 py-0.2 rounded bg-rose-600 text-white">
                         <AlertTriangle size={9} />
-                        broken backing
+                        broken
                       </span>
                     )}
                   </div>
                   {row.note && (
-                    <div className="text-[10px] text-zinc-500 dark:text-zinc-400">
+                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
                       {row.note}
                     </div>
                   )}
@@ -314,16 +316,16 @@ function MatrixViewRenderer({
   const rows = spec.rows || [];
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-xs border-separate border-spacing-1.5">
+      <table className="w-full text-xs border-separate border-spacing-2">
         <thead>
           <tr>
-            <th className="px-2 py-1.5 text-left font-semibold text-zinc-500 dark:text-zinc-400">
-              Candidate / Hypothesis
+            <th className="px-2 py-1 text-left font-medium text-zinc-400">
+              Candidate
             </th>
             {cols.map(c => (
               <th
                 key={c}
-                className="px-2 py-1.5 text-left font-semibold text-zinc-600 dark:text-zinc-300"
+                className="px-2 py-1 text-left font-medium text-zinc-500 dark:text-zinc-400"
               >
                 {c}
               </th>
@@ -333,12 +335,12 @@ function MatrixViewRenderer({
         <tbody>
           {rows.map((row, idx) => (
             <tr key={idx}>
-              <td className="px-2.5 py-2 align-top rounded-lg bg-zinc-50 dark:bg-zinc-900/70 border border-zinc-200 dark:border-zinc-800 min-w-[160px]">
-                <div className="font-semibold text-zinc-800 dark:text-zinc-100">
+              <td className="px-3 py-2.5 align-top rounded-xl bg-zinc-50/80 dark:bg-zinc-900/70 border border-zinc-200/80 dark:border-zinc-800 min-w-[165px]">
+                <div className="font-semibold text-zinc-900 dark:text-zinc-100">
                   {row.label}
                 </div>
                 {row.subtitle && (
-                  <div className="text-[10px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
                     {row.subtitle}
                   </div>
                 )}
@@ -349,27 +351,31 @@ function MatrixViewRenderer({
                   return (
                     <td
                       key={col}
-                      className="px-2.5 py-2 align-top rounded-lg border border-dashed border-zinc-200 dark:border-zinc-800 text-zinc-400 text-[11px]"
+                      className="px-3 py-2.5 align-top rounded-xl border border-dashed border-zinc-200 dark:border-zinc-800 text-zinc-400 text-[11px]"
                     >
                       —
                     </td>
                   );
                 }
-                const broken = isBackingBroken(
-                  cell.evidenceIds,
-                  cell.claimIds,
-                  evById,
-                  claimById
-                );
+                // Gap cells are expected to point at failed/empty queries — don't scream "broken" on them!
+                const isGap = cell.polarity === "gap";
+                const broken =
+                  !isGap &&
+                  isBackingBroken(
+                    cell.evidenceIds,
+                    cell.claimIds,
+                    evById,
+                    claimById
+                  );
                 return (
                   <td
                     key={col}
-                    className={`px-2.5 py-2 align-top rounded-lg border min-w-[150px] ${
+                    className={`px-3 py-2.5 align-top rounded-xl border min-w-[155px] ${
                       MATRIX_CELL_STYLE[cell.polarity]
                     } ${broken ? "ring-2 ring-rose-500/70 opacity-75" : ""}`}
                   >
                     <div className="flex items-center justify-between gap-1 mb-1">
-                      <span className="text-[9px] font-bold uppercase tracking-wider opacity-80">
+                      <span className="text-[9px] font-semibold uppercase tracking-wider opacity-70">
                         {cell.polarity}
                       </span>
                       {broken && (
@@ -378,7 +384,7 @@ function MatrixViewRenderer({
                         </span>
                       )}
                     </div>
-                    <div className="text-[11px] leading-snug mb-1.5">
+                    <div className="text-[11px] leading-relaxed mb-2">
                       {cell.summary}
                     </div>
                     <BackingChips
@@ -388,6 +394,7 @@ function MatrixViewRenderer({
                       claimById={claimById}
                       onFocusEvidence={onFocusEvidence}
                       onFocusClaim={onFocusClaim}
+                      mutedGap={isGap}
                     />
                   </td>
                 );
@@ -426,7 +433,7 @@ function BriefViewRenderer({
   );
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5 max-w-3xl">
       {(spec.sections || []).map((sec, idx) => {
         const broken = isBackingBroken(
           sec.evidenceIds,
@@ -435,26 +442,19 @@ function BriefViewRenderer({
           claimById
         );
         return (
-          <div
-            key={idx}
-            className={`rounded-lg border p-3.5 space-y-2 ${
-              broken
-                ? "border-rose-300 dark:border-rose-800 bg-rose-50/40 dark:bg-rose-950/20"
-                : "border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-900/40"
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <h4 className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
+          <section key={idx} className="space-y-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h4 className="text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">
                 {sec.heading}
               </h4>
               {broken && (
                 <span className="inline-flex items-center gap-1 text-[9px] font-semibold uppercase px-1.5 py-0.5 rounded bg-rose-600 text-white">
                   <AlertTriangle size={9} />
-                  contains broken backing
+                  broken backing
                 </span>
               )}
             </div>
-            <p className="text-xs leading-relaxed text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap">
+            <p className="text-[13px] leading-relaxed text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap">
               {sec.body}
             </p>
             <BackingChips
@@ -465,14 +465,14 @@ function BriefViewRenderer({
               onFocusEvidence={onFocusEvidence}
               onFocusClaim={onFocusClaim}
             />
-          </div>
+          </section>
         );
       })}
 
       {(declaredGaps.length > 0 || extraBrokenEv.length > 0) && (
-        <div className="rounded-lg border border-amber-200 dark:border-amber-900/70 bg-amber-50/60 dark:bg-amber-950/20 p-3 space-y-2">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
-            <AlertTriangle size={12} />
+        <div className="rounded-xl border border-amber-200/80 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/20 p-3.5 space-y-2">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
+            <AlertTriangle size={13} />
             Coverage Gaps & Failed Queries
           </div>
           <ul className="space-y-1.5 text-xs">
@@ -482,8 +482,8 @@ function BriefViewRenderer({
                 className="flex items-start justify-between gap-2 text-zinc-700 dark:text-zinc-300"
               >
                 <div>
-                  <span className="font-semibold">{g.title}: </span>
-                  <span>{g.detail}</span>
+                  <span className="font-medium">{g.title}: </span>
+                  <span className="text-zinc-600 dark:text-zinc-400">{g.detail}</span>
                 </div>
                 {typeof g.evidenceId === "number" && (
                   <button
@@ -499,16 +499,18 @@ function BriefViewRenderer({
             {extraBrokenEv.map(ev => (
               <li
                 key={`ev-gap-${ev.id}`}
-                className="flex items-start justify-between gap-2 text-zinc-700 dark:text-zinc-300"
+                className="flex items-start justify-between gap-2 text-zinc-600 dark:text-zinc-400"
               >
                 <div>
-                  <span className="font-mono font-semibold">{ev.meta.toolName}</span>{" "}
-                  returned <span className="font-semibold uppercase">{ev.status}</span>
+                  <span className="font-mono text-zinc-700 dark:text-zinc-300">
+                    {ev.meta.toolName}
+                  </span>{" "}
+                  returned <span className="uppercase">{ev.status}</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => onFocusEvidence(ev.id)}
-                  className="px-1.5 py-0.2 rounded font-mono text-[10px] font-semibold bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 flex-shrink-0"
+                  className="px-1.5 py-0.2 rounded font-mono text-[10px] font-semibold bg-zinc-200/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 flex-shrink-0"
                 >
                   {ev.label}
                 </button>
@@ -555,20 +557,17 @@ function ChartViewRenderer({
   }
 
   const data = spec.data || [];
-  const maxVal = Math.max(
-    1,
-    ...data.map(d => Math.abs(Number(d.value) || 0))
-  );
+  const maxVal = Math.max(1, ...data.map(d => Math.abs(Number(d.value) || 0)));
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3 max-w-2xl">
       {(spec.xLabel || spec.yLabel) && (
-        <div className="flex items-center justify-between text-[10px] text-zinc-500 font-medium">
+        <div className="flex items-center justify-between text-[11px] text-zinc-400">
           <span>{spec.xLabel || ""}</span>
           <span>{spec.yLabel || ""}</span>
         </div>
       )}
-      <div className="space-y-2">
+      <div className="space-y-2.5">
         {data.map((d, idx) => {
           const pct = Math.min(100, (Math.abs(Number(d.value) || 0) / maxVal) * 100);
           const evIds = typeof d.evidenceId === "number" ? [d.evidenceId] : [];
@@ -576,10 +575,7 @@ function ChartViewRenderer({
           const broken = isBackingBroken(evIds, clIds, evById, claimById);
 
           return (
-            <div
-              key={idx}
-              className={`space-y-1 ${broken ? "opacity-65" : ""}`}
-            >
+            <div key={idx} className={`space-y-1 ${broken ? "opacity-65" : ""}`}>
               <div className="flex items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="font-medium text-zinc-800 dark:text-zinc-200 truncate">
@@ -648,11 +644,9 @@ function CopySnippet({ text }: { text: string }) {
 }
 
 function EmptyCanvasGuide({
-  workspaceName,
   onOpenScripts,
   onOpenChat,
 }: {
-  workspaceName: string;
   onOpenScripts: () => void;
   onOpenChat: () => void;
 }) {
@@ -660,32 +654,27 @@ function EmptyCanvasGuide({
   const claudeCmd = `claude mcp add --transport http charmdec ${mcpUrl}`;
 
   return (
-    <div className="max-w-2xl mx-auto py-8 px-4 space-y-5">
-      <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 p-5 space-y-4 shadow-sm">
-        <div className="flex items-start justify-between gap-3">
-          <div className="space-y-1">
-            <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-              <Radio size={12} />
-              Live Agent Canvas · {workspaceName}
-            </div>
-            <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Connect your AI agent via MCP to publish live visual views here
-            </h3>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-              Your agent can query biomedical MCP tools, execute sandboxed derivations, submit
-              verified claims to the Dafny-checked ledger, and call{" "}
-              <code className="font-mono text-emerald-700 dark:text-emerald-400">
-                charmdec_publish_view
-              </code>{" "}
-              to render interactive tables, evidence matrices, briefs, and charts in real time.
-            </p>
+    <div className="max-w-xl mx-auto py-12 px-4">
+      <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 p-6 space-y-4 shadow-sm">
+        <div className="space-y-1.5">
+          <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+            <Radio size={12} />
+            Live Notebook
           </div>
+          <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+            Nothing published to this notebook yet
+          </h3>
+          <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+            Connect your AI agent to CharmDec via MCP so it can run biomedical tools,
+            verify claims, and publish structured briefs, evidence matrices, tables,
+            and charts here in real time.
+          </p>
         </div>
 
-        <div className="space-y-2.5 text-xs">
-          <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-2.5">
-            <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
-              <span>Streamable HTTP MCP Endpoint</span>
+        <div className="space-y-2 text-xs">
+          <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 px-3 py-2">
+            <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-0.5">
+              <span>MCP Endpoint</span>
               <CopySnippet text={mcpUrl} />
             </div>
             <code className="font-mono text-xs text-emerald-700 dark:text-emerald-400">
@@ -693,9 +682,9 @@ function EmptyCanvasGuide({
             </code>
           </div>
 
-          <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-2.5">
-            <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
-              <span>Claude Code CLI</span>
+          <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 px-3 py-2">
+            <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-0.5">
+              <span>Claude Code</span>
               <CopySnippet text={claudeCmd} />
             </div>
             <code className="font-mono text-[11px] text-zinc-700 dark:text-zinc-300 break-all">
@@ -708,18 +697,18 @@ function EmptyCanvasGuide({
           <button
             type="button"
             onClick={onOpenScripts}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-teal-300 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 text-xs font-medium hover:bg-teal-100/70 dark:hover:bg-teal-950/70"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800"
           >
             <Code2 size={13} />
-            Open Script Deck
+            Script Deck
           </button>
           <button
             type="button"
             onClick={onOpenChat}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800"
           >
             <MessageSquare size={13} />
-            Open Chat Drawer
+            Built-in Chat
           </button>
         </div>
       </div>
@@ -735,6 +724,10 @@ export default function CanvasTab() {
   const deleteAnnotation = useWorkspaceStore(s => s.deleteAnnotation);
   const setWorkbenchTab = useWorkspaceStore(s => s.setWorkbenchTab);
   const setChatDrawerOpen = useWorkspaceStore(s => s.setChatDrawerOpen);
+
+  const [activeViewId, setActiveViewId] = useState<string>("all");
+  const [openFeedbackViewIds, setOpenFeedbackViewIds] = useState<Record<string, boolean>>({});
+  const [workspaceNotesOpen, setWorkspaceNotesOpen] = useState(false);
 
   if (!snapshot) return null;
 
@@ -768,8 +761,15 @@ export default function CanvasTab() {
     } else if (ann.targetType === "claim") {
       const id = Number(ann.targetId);
       if (Number.isInteger(id)) focusClaim(id, false);
+    } else if (ann.targetType === "view") {
+      setActiveViewId(ann.targetId);
     }
   };
+
+  const visibleViews =
+    activeViewId === "all" || !snapshot.views.some(v => v.id === activeViewId)
+      ? snapshot.views
+      : snapshot.views.filter(v => v.id === activeViewId);
 
   const renderViewBody = (view: CanvasViewRecord) => {
     switch (view.kind) {
@@ -817,109 +817,161 @@ export default function CanvasTab() {
     }
   };
 
-  return (
-    <div className="h-full overflow-y-auto p-4 space-y-5">
-      {/* Open review queue summary if there are open human annotations */}
-      {openAnnotations.length > 0 && (
-        <div className="rounded-xl border border-amber-200 dark:border-amber-900/70 bg-amber-50/70 dark:bg-amber-950/25 p-3 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
-              <Sparkles size={13} />
-              {openAnnotations.length} Open Reviewer Note
-              {openAnnotations.length !== 1 ? "s" : ""} for Agent
-            </div>
-            <span className="text-[10px] text-amber-700/80 dark:text-amber-400/80 font-mono">
-              readable via charmdec_get_workspace
-            </span>
-          </div>
-          <div className="space-y-1.5">
-            {openAnnotations.map(ann => {
-              const label =
-                ann.targetType === "evidence"
-                  ? `E${Number(ann.targetId) + 1}`
-                  : ann.targetType === "claim"
-                    ? `C${Number(ann.targetId) + 1}`
-                    : ann.targetType === "view"
-                      ? snapshot.views.find(v => v.id === ann.targetId)?.title ||
-                        "View"
-                      : "Workspace";
-              return (
-                <div
-                  key={ann.id}
-                  className="flex items-start justify-between gap-2 rounded-lg bg-white/80 dark:bg-zinc-900/70 border border-amber-200/70 dark:border-amber-900/50 px-2.5 py-1.5 text-xs"
-                >
-                  <div className="flex items-center gap-2 flex-wrap min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => jumpToAnnotationTarget(ann)}
-                      className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:underline"
-                    >
-                      {label}
-                    </button>
-                    <span
-                      className={`text-[9px] font-semibold uppercase px-1.5 py-0.2 rounded ${
-                        ann.stance === "disputed"
-                          ? "bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300"
-                          : ann.stance === "approved"
-                            ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300"
-                            : "bg-sky-100 text-sky-700 dark:bg-sky-950/70 dark:text-sky-300"
-                      }`}
-                    >
-                      {ann.stance}
-                    </span>
-                    <span className="text-zinc-700 dark:text-zinc-200">
-                      {ann.body}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => deleteAnnotation(ann.id)}
-                    className="p-0.5 text-zinc-400 hover:text-rose-500 flex-shrink-0"
-                    title="Delete note"
-                  >
-                    <Trash2 size={11} />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Published Views or Empty MCP Connection Guide */}
-      {snapshot.views.length === 0 ? (
+  if (snapshot.views.length === 0) {
+    return (
+      <div className="h-full overflow-y-auto">
         <EmptyCanvasGuide
-          workspaceName={snapshot.workspace.name}
           onOpenScripts={() => setWorkbenchTab("scripts")}
           onOpenChat={() => setChatDrawerOpen(true)}
         />
-      ) : (
-        <div className="space-y-4">
-          {snapshot.views.map(view => {
+      </div>
+    );
+  }
+
+  return (
+    <div className="h-full flex flex-col">
+      {/* Calm View Filter Strip */}
+      <div className="px-6 py-2.5 border-b border-zinc-200/80 dark:border-zinc-800 bg-white/80 dark:bg-zinc-900/40 flex items-center justify-between gap-3 flex-wrap">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {snapshot.views.length > 1 && (
+            <button
+              type="button"
+              onClick={() => setActiveViewId("all")}
+              className={`px-2.5 py-1 rounded-full text-xs font-medium transition-colors ${
+                activeViewId === "all"
+                  ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                  : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              }`}
+            >
+              All ({snapshot.views.length})
+            </button>
+          )}
+          {snapshot.views.map(v => {
+            const meta = VIEW_KIND_META[v.kind];
+            const selected = activeViewId === v.id;
+            return (
+              <button
+                key={v.id}
+                type="button"
+                onClick={() => setActiveViewId(selected ? "all" : v.id)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium transition-colors ${
+                  selected
+                    ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                    : "text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                }`}
+              >
+                {meta.icon}
+                <span className="truncate max-w-[200px]">{v.title}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setWorkspaceNotesOpen(v => !v)}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-zinc-200 dark:border-zinc-700 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+        >
+          <MessageSquarePlus size={12} />
+          <span>
+            Note for agent
+            {workspaceAnnotations.length > 0 ? ` (${workspaceAnnotations.length})` : ""}
+          </span>
+        </button>
+      </div>
+
+      {/* Document Reader Body */}
+      <div className="flex-1 overflow-y-auto px-6 py-6 space-y-6">
+        {/* Optional Workspace Note Composer */}
+        {workspaceNotesOpen && (
+          <div className="max-w-4xl mx-auto rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 p-4 space-y-2">
+            <div className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">
+              Workspace Notes & Directives for Agent
+            </div>
+            <AnnotationBar
+              targetType="workspace"
+              targetId="workspace"
+              annotations={workspaceAnnotations}
+              placeholder="Give your agent a direction, question, or hypothesis to test..."
+            />
+          </div>
+        )}
+
+        {/* Open reviewer notes banner (only when open notes exist) */}
+        {openAnnotations.length > 0 && (
+          <div className="max-w-5xl mx-auto rounded-xl border border-amber-200 dark:border-amber-900/70 bg-amber-50/70 dark:bg-amber-950/25 p-3 space-y-1.5">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
+              <Sparkles size={13} />
+              {openAnnotations.length} open note
+              {openAnnotations.length !== 1 ? "s" : ""} queued for your agent
+            </div>
+            <div className="space-y-1">
+              {openAnnotations.map(ann => {
+                const label =
+                  ann.targetType === "evidence"
+                    ? `E${Number(ann.targetId) + 1}`
+                    : ann.targetType === "claim"
+                      ? `C${Number(ann.targetId) + 1}`
+                      : ann.targetType === "view"
+                        ? snapshot.views.find(v => v.id === ann.targetId)?.title ||
+                          "View"
+                        : "Workspace";
+                return (
+                  <div
+                    key={ann.id}
+                    className="flex items-center justify-between gap-2 text-xs bg-white/80 dark:bg-zinc-900/70 rounded-lg px-2.5 py-1.5"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => jumpToAnnotationTarget(ann)}
+                        className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:underline flex-shrink-0"
+                      >
+                        {label}
+                      </button>
+                      <span className="text-zinc-700 dark:text-zinc-200 truncate">
+                        {ann.body}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => deleteAnnotation(ann.id)}
+                      className="p-0.5 text-zinc-400 hover:text-rose-500 flex-shrink-0"
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Views */}
+        <div className="max-w-5xl mx-auto space-y-6">
+          {visibleViews.map(view => {
             const meta = VIEW_KIND_META[view.kind];
             const viewAnns = annotationsFor("view", view.id);
+            const feedbackOpen =
+              openFeedbackViewIds[view.id] || viewAnns.length > 0;
+
             return (
               <article
                 key={view.id}
-                className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 shadow-sm overflow-hidden"
+                className="rounded-2xl border border-zinc-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 shadow-sm overflow-hidden"
               >
-                <header className="px-4 py-3 border-b border-zinc-200/80 dark:border-zinc-800 flex items-start justify-between gap-3 bg-zinc-50/50 dark:bg-zinc-900/90">
+                <header className="px-5 py-4 border-b border-zinc-100 dark:border-zinc-800 flex items-start justify-between gap-3">
                   <div className="space-y-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span
-                        className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-md ${meta.badge}`}
+                        className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full ${meta.badge}`}
                       >
                         {meta.icon}
                         {meta.label}
                       </span>
-                      <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                      <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                         {view.title}
-                      </h3>
-                      {view.slug && (
-                        <span className="text-[10px] font-mono text-zinc-400">
-                          #{view.slug}
-                        </span>
-                      )}
+                      </h2>
                     </div>
                     {view.description && (
                       <p className="text-xs text-zinc-500 dark:text-zinc-400">
@@ -927,49 +979,51 @@ export default function CanvasTab() {
                       </p>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => deleteView(view.id)}
-                    title="Remove view from canvas"
-                    className="p-1.5 rounded-md text-zinc-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex-shrink-0"
-                  >
-                    <Trash2 size={13} />
-                  </button>
+
+                  <div className="flex items-center gap-1 flex-shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOpenFeedbackViewIds(prev => ({
+                          ...prev,
+                          [view.id]: !prev[view.id],
+                        }))
+                      }
+                      title="Leave feedback or dispute on this view"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      <MessageSquare size={12} />
+                      <span>
+                        {viewAnns.length > 0 ? viewAnns.length : "Feedback"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deleteView(view.id)}
+                      title="Remove view"
+                      className="p-1.5 rounded-md text-zinc-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
                 </header>
 
-                <div className="p-4">{renderViewBody(view)}</div>
+                <div className="p-5">{renderViewBody(view)}</div>
 
-                <footer className="px-4 py-2.5 border-t border-zinc-100 dark:border-zinc-800/80 bg-zinc-50/40 dark:bg-zinc-950/30">
-                  <AnnotationBar
-                    targetType="view"
-                    targetId={view.id}
-                    annotations={viewAnns}
-                    placeholder={`Feedback on "${view.title}" for the agent...`}
-                  />
-                </footer>
+                {feedbackOpen && (
+                  <footer className="px-5 py-3 border-t border-zinc-100 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-950/30">
+                    <AnnotationBar
+                      targetType="view"
+                      targetId={view.id}
+                      annotations={viewAnns}
+                      placeholder={`Feedback on "${view.title}" for your agent...`}
+                    />
+                  </footer>
+                )}
               </article>
             );
           })}
         </div>
-      )}
-
-      {/* Workspace-level notes box for steering the connected agent */}
-      <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 p-3.5 space-y-2">
-        <div className="flex items-center justify-between">
-          <div className="text-xs font-semibold text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
-            <CheckCheck size={13} className="text-emerald-500" />
-            Workspace Notes & Directives for Agent
-          </div>
-          <span className="text-[10px] text-zinc-400">
-            Synced live via MCP
-          </span>
-        </div>
-        <AnnotationBar
-          targetType="workspace"
-          targetId="workspace"
-          annotations={workspaceAnnotations}
-          placeholder="Add a workspace-level direction, hypothesis to test, or question for the agent..."
-        />
       </div>
     </div>
   );

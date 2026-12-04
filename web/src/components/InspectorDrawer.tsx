@@ -1,0 +1,688 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  X,
+  ArrowLeft,
+  Ban,
+  Zap,
+  Code2,
+  ExternalLink,
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  CheckCircle2,
+  Sparkles,
+  AlertTriangle,
+  XCircle,
+  ShieldAlert,
+  History,
+  Hash,
+} from "lucide-react";
+import {
+  previewRetractClaimImpact,
+  previewRetractEvidenceImpact,
+} from "../../../core/src/ops.ts";
+import { useWorkspaceStore } from "../stores/workspaceStore.ts";
+import {
+  EVIDENCE_STATUS_BADGE,
+  KIND_BADGE,
+  STATUS_BADGE,
+  TOOL_CLASS_BADGE,
+  statusLabel,
+} from "../lib/epistemic-ui.ts";
+import AnnotationBar from "./workbench/AnnotationBar.tsx";
+import type { ClaimStatus } from "../types.ts";
+
+function ClaimIcon({ status }: { status: ClaimStatus }) {
+  switch (status) {
+    case "certified":
+      return <CheckCircle2 size={14} className="text-emerald-500" />;
+    case "inferred":
+      return <Sparkles size={14} className="text-sky-500" />;
+    case "unverified":
+      return <AlertTriangle size={14} className="text-amber-500" />;
+    case "premise_failed":
+      return <XCircle size={14} className="text-rose-500" />;
+    case "rejected":
+      return <ShieldAlert size={14} className="text-red-500" />;
+    case "retracted":
+      return <Ban size={14} className="text-zinc-500" />;
+    case "superseded":
+      return <History size={14} className="text-zinc-400" />;
+  }
+}
+
+function sourceLink(sid: string): string | null {
+  const m = sid.match(/^PMID[:\s]*(\d+)$/i);
+  if (m) return `https://pubmed.ncbi.nlm.nih.gov/${m[1]}/`;
+  return null;
+}
+
+export default function InspectorDrawer() {
+  const snapshot = useWorkspaceStore(s => s.snapshot);
+  const target = useWorkspaceStore(s => s.inspectorTarget);
+  const history = useWorkspaceStore(s => s.inspectorHistory);
+  const inspectorBack = useWorkspaceStore(s => s.inspectorBack);
+  const closeInspector = useWorkspaceStore(s => s.closeInspector);
+  const focusClaim = useWorkspaceStore(s => s.focusClaim);
+  const focusEvidence = useWorkspaceStore(s => s.focusEvidence);
+  const retractClaim = useWorkspaceStore(s => s.retractClaim);
+  const retractEvidence = useWorkspaceStore(s => s.retractEvidence);
+  const setImpactHighlight = useWorkspaceStore(s => s.setImpactHighlight);
+  const setWorkbenchTab = useWorkspaceStore(s => s.setWorkbenchTab);
+
+  const [showArgs, setShowArgs] = useState(false);
+  const markRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeInspector();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [closeInspector]);
+
+  useEffect(() => {
+    setShowArgs(false);
+    if (markRef.current) {
+      markRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [target]);
+
+  if (!snapshot || !target) return null;
+
+  const claimsById = new Map(snapshot.claims.map(c => [c.id, c]));
+  const evById = new Map(snapshot.evidence.map(e => [e.id, e]));
+
+  // ---------------- CLAIM INSPECTOR ----------------
+  if (target.kind === "claim") {
+    const claim = claimsById.get(target.id);
+    if (!claim) return null;
+
+    const ev =
+      claim.evidenceId.tag === "present"
+        ? evById.get(claim.evidenceId.id)
+        : undefined;
+    const dependents = snapshot.claims.filter(
+      c => c.status !== "superseded" && c.premises.includes(claim.id)
+    );
+    const impactIds = previewRetractClaimImpact(snapshot.ledger, claim.id);
+    const anns = (snapshot.annotations || []).filter(
+      a => a.targetType === "claim" && a.targetId === String(claim.id)
+    );
+
+    const witness = claim.meta.witness;
+    const span =
+      witness?.verified &&
+      typeof witness.startOffset === "number" &&
+      typeof witness.endOffset === "number"
+        ? { startOffset: witness.startOffset, endOffset: witness.endOffset }
+        : null;
+
+    return (
+      <aside className="w-[440px] max-w-[44vw] flex-shrink-0 flex flex-col border-l border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 shadow-xl z-30">
+        {/* Header */}
+        <header className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            {history.length > 0 && (
+              <button
+                type="button"
+                onClick={inspectorBack}
+                title="Back"
+                className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              >
+                <ArrowLeft size={14} />
+              </button>
+            )}
+            <ClaimIcon status={claim.status} />
+            <span className="font-mono text-sm font-bold">{claim.label}</span>
+            <span
+              className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded ${KIND_BADGE[claim.effectiveKind]}`}
+            >
+              {claim.effectiveKind}
+            </span>
+            <span
+              className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded ${STATUS_BADGE[claim.status]}`}
+            >
+              {statusLabel(claim.status)}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={closeInspector}
+            title="Close inspector (Esc)"
+            className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          >
+            <X size={15} />
+          </button>
+        </header>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+          {/* Statement */}
+          <div className="space-y-2">
+            <p className="text-[13px] leading-relaxed text-zinc-900 dark:text-zinc-100 font-medium">
+              {claim.meta.statement}
+            </p>
+            {claim.claimedKind !== claim.effectiveKind && (
+              <div className="inline-block text-[10px] px-2 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                Reclassified from {claim.claimedKind} → {claim.effectiveKind}
+              </div>
+            )}
+            {claim.meta.reasoning && (
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                {claim.meta.reasoning}
+              </p>
+            )}
+          </div>
+
+          {/* Literature Source IDs */}
+          {claim.meta.sourceIds && claim.meta.sourceIds.length > 0 && (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[10px] uppercase tracking-wider font-semibold text-zinc-400">
+                Sources
+              </span>
+              {claim.meta.sourceIds.map(sid => {
+                const href = sourceLink(sid);
+                return href ? (
+                  <a
+                    key={sid}
+                    href={href}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-50 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300 font-mono text-[10px] hover:underline"
+                  >
+                    {sid}
+                    <ExternalLink size={9} />
+                  </a>
+                ) : (
+                  <span
+                    key={sid}
+                    className="px-2 py-0.5 rounded-full bg-violet-50 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300 font-mono text-[10px]"
+                  >
+                    {sid}
+                  </span>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Grounded Evidence & Verified Quote */}
+          {ev && (
+            <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/50 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Grounded In
+                </span>
+                <button
+                  type="button"
+                  onClick={() => focusEvidence(ev.id, span)}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                >
+                  Inspect {ev.label} payload →
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="font-mono font-bold text-zinc-800 dark:text-zinc-200">
+                  {ev.label}
+                </span>
+                <span className="font-mono text-[11px] text-zinc-500 truncate">
+                  {ev.meta.toolName}
+                </span>
+              </div>
+
+              {witness?.matchedText && (
+                <div className="rounded-lg bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900 px-2.5 py-2 font-mono text-[11px] leading-relaxed text-emerald-950 dark:text-emerald-200">
+                  "{witness.matchedText}"
+                </div>
+              )}
+
+              {claim.meta.anchor?.type === "jsonpath" && (
+                <div className="font-mono text-[10px] text-zinc-500">
+                  path: {claim.meta.anchor.path}
+                </div>
+              )}
+
+              {witness && !witness.verified && (
+                <div className="text-[11px] text-amber-700 dark:text-amber-300">
+                  Anchor check failed: {witness.reason}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Connections: Upstream Premises & Downstream Dependents */}
+          {(claim.premises.length > 0 || dependents.length > 0) && (
+            <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 space-y-2.5">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                Graph Connections
+              </div>
+              {claim.premises.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[10px] text-zinc-500">Depends on premises:</div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {claim.premises.map(pid => {
+                      const p = claimsById.get(pid);
+                      return (
+                        <button
+                          key={pid}
+                          type="button"
+                          onClick={() => focusClaim(pid, false)}
+                          className={`px-2 py-0.5 rounded font-mono text-[11px] font-semibold hover:brightness-95 ${
+                            p ? STATUS_BADGE[p.status] : "bg-red-100 text-red-700"
+                          }`}
+                        >
+                          {p ? p.label : `C${pid + 1}`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              {dependents.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[10px] text-zinc-500">Supports downstream:</div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {dependents.map(d => (
+                      <button
+                        key={d.id}
+                        type="button"
+                        onClick={() => focusClaim(d.id, false)}
+                        className={`px-2 py-0.5 rounded font-mono text-[11px] font-semibold hover:brightness-95 ${STATUS_BADGE[d.status]}`}
+                      >
+                        {d.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Actions: What-If Impact & Retract */}
+          {claim.status !== "retracted" && claim.status !== "superseded" && (
+            <div className="flex items-center gap-2 flex-wrap">
+              {impactIds.length > 0 && (
+                <button
+                  type="button"
+                  onMouseEnter={() => setImpactHighlight(impactIds)}
+                  onMouseLeave={() => setImpactHighlight([])}
+                  onClick={() => setImpactHighlight(impactIds)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800"
+                >
+                  <Zap size={12} />
+                  Hover: breaks {impactIds.length} downstream
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => retractClaim(claim.id)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100"
+              >
+                <Ban size={12} />
+                Retract claim
+              </button>
+            </div>
+          )}
+
+          {/* Reviewer Feedback */}
+          <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 space-y-1.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+              Reviewer Feedback (synced via MCP)
+            </div>
+            <AnnotationBar
+              targetType="claim"
+              targetId={String(claim.id)}
+              annotations={anns}
+              placeholder={`Leave a note or dispute ${claim.label} for your agent...`}
+            />
+          </div>
+        </div>
+      </aside>
+    );
+  }
+
+  // ---------------- EVIDENCE INSPECTOR ----------------
+  if (target.kind === "evidence") {
+    const ev = evById.get(target.id);
+    if (!ev) return null;
+
+    const linkedClaims = snapshot.claims.filter(
+      c =>
+        c.status !== "superseded" &&
+        c.evidenceId.tag === "present" &&
+        c.evidenceId.id === ev.id
+    );
+    const derivedChildren = snapshot.evidence.filter(e =>
+      e.derivedFrom.includes(ev.id)
+    );
+    const impactIds = previewRetractEvidenceImpact(snapshot.ledger, ev.id);
+    const anns = (snapshot.annotations || []).filter(
+      a => a.targetType === "evidence" && a.targetId === String(ev.id)
+    );
+
+    const text = ev.meta.prettyText || ev.meta.contentText || "(empty)";
+    const span = target.span ?? null;
+    const hasValidSpan =
+      span !== null &&
+      span.startOffset >= 0 &&
+      span.endOffset <= text.length &&
+      span.endOffset > span.startOffset;
+
+    return (
+      <aside className="w-[460px] max-w-[46vw] flex-shrink-0 flex flex-col border-l border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 shadow-xl z-30">
+        {/* Header */}
+        <header className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            {history.length > 0 && (
+              <button
+                type="button"
+                onClick={inspectorBack}
+                title="Back"
+                className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              >
+                <ArrowLeft size={14} />
+              </button>
+            )}
+            <span className="font-mono text-sm font-bold">{ev.label}</span>
+            <span
+              className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded ${TOOL_CLASS_BADGE[ev.toolClass]}`}
+            >
+              {ev.toolClass}
+            </span>
+            <span
+              className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded ${EVIDENCE_STATUS_BADGE[ev.status]}`}
+            >
+              {ev.status}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={closeInspector}
+            title="Close inspector (Esc)"
+            className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          >
+            <X size={15} />
+          </button>
+        </header>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+          {/* Tool metadata */}
+          <div className="space-y-1.5">
+            <div className="font-mono text-xs font-semibold text-zinc-800 dark:text-zinc-200 break-all">
+              {ev.meta.toolName}
+            </div>
+            <div className="flex items-center gap-3 text-[10px] text-zinc-400 font-mono flex-wrap">
+              <span className="inline-flex items-center gap-1">
+                <Hash size={10} />
+                {ev.meta.contentHash.slice(0, 12)}
+              </span>
+              {ev.meta.runtime && <span>runtime: {ev.meta.runtime}</span>}
+              <span>{text.length.toLocaleString()} chars</span>
+            </div>
+
+            {ev.meta.args && Object.keys(ev.meta.args).length > 0 && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShowArgs(v => !v)}
+                  className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
+                >
+                  {showArgs ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                  Query arguments
+                </button>
+                {showArgs && (
+                  <pre className="mt-1.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 p-2 text-[10px] font-mono overflow-x-auto">
+                    {JSON.stringify(ev.meta.args, null, 2)}
+                  </pre>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Connections */}
+          {(ev.derivedFrom.length > 0 ||
+            derivedChildren.length > 0 ||
+            linkedClaims.length > 0) && (
+            <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 space-y-2">
+              {ev.derivedFrom.length > 0 && (
+                <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                  <span className="text-zinc-400">Derived from:</span>
+                  {ev.derivedFrom.map(pid => (
+                    <button
+                      key={pid}
+                      type="button"
+                      onClick={() => focusEvidence(pid, null)}
+                      className="px-1.5 py-0.5 rounded bg-teal-500/15 text-teal-700 dark:text-teal-300 font-mono text-[10px] font-semibold"
+                    >
+                      E{pid + 1}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {linkedClaims.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[10px] text-zinc-400">
+                    Grounds {linkedClaims.length} claim
+                    {linkedClaims.length !== 1 ? "s" : ""}:
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {linkedClaims.map(c => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => focusClaim(c.id, false)}
+                        className={`px-2 py-0.5 rounded font-mono text-[10px] font-semibold hover:brightness-95 ${STATUS_BADGE[c.status]}`}
+                      >
+                        {c.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {derivedChildren.length > 0 && (
+                <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                  <span className="text-zinc-400">Feeds derivations:</span>
+                  {derivedChildren.map(ch => (
+                    <button
+                      key={ch.id}
+                      type="button"
+                      onClick={() => focusEvidence(ch.id, null)}
+                      className="px-1.5 py-0.5 rounded bg-teal-500/15 text-teal-700 dark:text-teal-300 font-mono text-[10px] font-semibold"
+                    >
+                      {ch.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Retract & Impact */}
+          {ev.status === "valid" && (
+            <div className="flex items-center gap-2 flex-wrap">
+              {impactIds.length > 0 && (
+                <button
+                  type="button"
+                  onMouseEnter={() => setImpactHighlight(impactIds)}
+                  onMouseLeave={() => setImpactHighlight([])}
+                  onClick={() => setImpactHighlight(impactIds)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800"
+                >
+                  <Zap size={12} />
+                  Hover: breaks {impactIds.length} claim
+                  {impactIds.length !== 1 ? "s" : ""}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => retractEvidence(ev.id)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100"
+              >
+                <Ban size={12} />
+                Retract evidence
+              </button>
+            </div>
+          )}
+
+          {/* Derivation code */}
+          {ev.meta.codeText && (
+            <div className="rounded-lg border border-teal-200 dark:border-teal-900 bg-teal-50/40 dark:bg-teal-950/20 p-2.5">
+              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-teal-700 dark:text-teal-300 mb-1">
+                <Code2 size={11} />
+                Derivation Code ({ev.meta.runtime})
+              </div>
+              <pre className="text-[11px] font-mono overflow-x-auto whitespace-pre-wrap text-zinc-800 dark:text-zinc-200">
+                {ev.meta.codeText}
+              </pre>
+            </div>
+          )}
+
+          {/* Attached images */}
+          {ev.meta.artifacts && ev.meta.artifacts.length > 0 && (
+            <div className="space-y-2">
+              {ev.meta.artifacts.map(art =>
+                art.type === "image" ? (
+                  <div
+                    key={art.id}
+                    className="rounded-lg border border-zinc-200 dark:border-zinc-800 p-2 bg-white dark:bg-zinc-900"
+                  >
+                    <div className="text-[10px] font-mono text-zinc-500 mb-1">
+                      {art.title}
+                    </div>
+                    <img
+                      src={art.content}
+                      alt={art.title}
+                      className="max-w-full rounded"
+                    />
+                  </div>
+                ) : null
+              )}
+            </div>
+          )}
+
+          {/* Payload with exact anchor highlight */}
+          <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 overflow-hidden">
+            <div className="px-3 py-1.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-[10px] text-zinc-500">
+              <span className="font-semibold uppercase tracking-wider">
+                {ev.meta.isJson ? "JSON Output" : "Raw Output"}
+              </span>
+              {hasValidSpan && (
+                <span className="text-emerald-600 dark:text-emerald-400 font-mono">
+                  exact span [{span!.startOffset}..{span!.endOffset}]
+                </span>
+              )}
+            </div>
+            <pre className="p-3 text-[11px] font-mono leading-relaxed overflow-x-auto whitespace-pre-wrap break-words max-h-[380px] overflow-y-auto text-zinc-800 dark:text-zinc-200">
+              {hasValidSpan ? (
+                <>
+                  {text.slice(0, span!.startOffset)}
+                  <mark
+                    ref={markRef}
+                    className="bg-emerald-300/90 dark:bg-emerald-600/70 text-zinc-950 dark:text-white rounded px-0.5 py-0.5 ring-2 ring-emerald-500"
+                  >
+                    {text.slice(span!.startOffset, span!.endOffset)}
+                  </mark>
+                  {text.slice(span!.endOffset)}
+                </>
+              ) : (
+                text
+              )}
+            </pre>
+          </div>
+
+          {/* Reviewer Feedback */}
+          <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 space-y-1.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+              Reviewer Feedback (synced via MCP)
+            </div>
+            <AnnotationBar
+              targetType="evidence"
+              targetId={String(ev.id)}
+              annotations={anns}
+              placeholder={`Add a note or dispute ${ev.label} for your agent...`}
+            />
+          </div>
+        </div>
+      </aside>
+    );
+  }
+
+  // ---------------- VIEW INSPECTOR ----------------
+  if (target.kind === "view") {
+    const view = snapshot.views.find(v => v.id === target.id);
+    if (!view) return null;
+    const anns = (snapshot.annotations || []).filter(
+      a => a.targetType === "view" && a.targetId === view.id
+    );
+
+    return (
+      <aside className="w-[420px] max-w-[44vw] flex-shrink-0 flex flex-col border-l border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 shadow-xl z-30">
+        <header className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            {history.length > 0 && (
+              <button
+                type="button"
+                onClick={inspectorBack}
+                title="Back"
+                className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              >
+                <ArrowLeft size={14} />
+              </button>
+            )}
+            <FileText size={14} className="text-indigo-500 flex-shrink-0" />
+            <span className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+              Notebook {view.kind}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={closeInspector}
+            title="Close inspector (Esc)"
+            className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          >
+            <X size={15} />
+          </button>
+        </header>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+          <div className="space-y-1.5">
+            <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              {view.title}
+            </h3>
+            {view.description && (
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                {view.description}
+              </p>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setWorkbenchTab("canvas");
+              closeInspector();
+            }}
+            className="w-full py-2 px-3 rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 text-xs font-medium hover:opacity-90 transition-opacity"
+          >
+            Read full {view.kind} in Notebook →
+          </button>
+
+          <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 space-y-1.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+              Reviewer Feedback (synced via MCP)
+            </div>
+            <AnnotationBar
+              targetType="view"
+              targetId={view.id}
+              annotations={anns}
+              placeholder={`Feedback on "${view.title}" for your agent...`}
+            />
+          </div>
+        </div>
+      </aside>
+    );
+  }
+
+  return null;
+}

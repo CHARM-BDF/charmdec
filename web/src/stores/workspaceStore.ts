@@ -11,6 +11,7 @@ import { parseSSE } from "../lib/sse.ts";
 import type {
   AnnotationStance,
   AnnotationTargetType,
+  InspectorTarget,
   McpServerStatus,
   MessageToolCallRecord,
   ProviderName,
@@ -47,6 +48,8 @@ interface AppState {
   selectedClaimId: number | null;
   selectedEvidenceId: number | null;
   highlightSpan: { startOffset: number; endOffset: number } | null;
+  inspectorTarget: InspectorTarget | null;
+  inspectorHistory: InspectorTarget[];
   impactHighlightClaimIds: number[];
   showSuperseded: boolean;
   settingsOpen: boolean;
@@ -63,6 +66,7 @@ interface AppState {
   selectWorkspace: (id: string) => Promise<void>;
   refreshActiveSnapshot: () => Promise<void>;
   createWorkspace: (name?: string, repairMode?: RepairMode) => Promise<void>;
+  renameWorkspace: (name: string) => Promise<void>;
   deleteWorkspace: (id: string) => Promise<void>;
   setRepairMode: (mode: RepairMode) => Promise<void>;
   setChatDrawerOpen: (open: boolean) => void;
@@ -93,13 +97,16 @@ interface AppState {
     sourceTs: string;
   }) => Promise<void>;
 
-  // Workbench navigation helpers (clickable [C#] / E# links)
+  // Workbench navigation helpers (non-yanking side inspector + optional tab switch)
   setWorkbenchTab: (tab: WorkbenchTab) => void;
   focusClaim: (claimId: number, jumpToEvidence?: boolean) => void;
   focusEvidence: (
     evidenceId: number,
     span?: { startOffset: number; endOffset: number } | null
   ) => void;
+  inspectView: (viewId: string) => void;
+  inspectorBack: () => void;
+  closeInspector: () => void;
   setImpactHighlight: (claimIds: number[]) => void;
   setShowSuperseded: (show: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
@@ -124,10 +131,12 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
   abortController: null,
   error: null,
 
-  workbenchTab: "canvas",
+  workbenchTab: "graph",
   selectedClaimId: null,
   selectedEvidenceId: null,
   highlightSpan: null,
+  inspectorTarget: null,
+  inspectorHistory: [],
   impactHighlightClaimIds: [],
   showSuperseded: false,
   settingsOpen: false,
@@ -212,6 +221,8 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
       selectedClaimId: null,
       selectedEvidenceId: null,
       highlightSpan: null,
+      inspectorTarget: null,
+      inspectorHistory: [],
       impactHighlightClaimIds: [],
       error: null,
     });
@@ -238,6 +249,18 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
     const workspaces = await apiGet<Workspace[]>("/workspaces");
     set({ workspaces });
     await get().selectWorkspace(snapshot.workspace.id);
+  },
+
+  renameWorkspace: async (name: string) => {
+    const id = get().activeWorkspaceId;
+    const trimmed = name.trim();
+    if (!id || !trimmed) return;
+    await apiPatch(`/workspaces/${id}`, { name: trimmed });
+    const [snapshot, workspaces] = await Promise.all([
+      apiGet<WorkspaceSnapshot>(`/workspaces/${id}`),
+      apiGet<Workspace[]>("/workspaces"),
+    ]);
+    set({ snapshot, workspaces });
   },
 
   setChatDrawerOpen: (open: boolean) => set({ chatDrawerOpen: open }),
@@ -440,16 +463,13 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
   setWorkbenchTab: tab => set({ workbenchTab: tab }),
 
   focusClaim: (claimId: number, jumpToEvidence = false) => {
-    const snap = get().snapshot;
+    const state = get();
+    const snap = state.snapshot;
     const claim = snap?.claims.find(c => c.id === claimId);
-    if (!claim) {
-      set({ selectedClaimId: claimId, workbenchTab: "claims" });
-      return;
-    }
 
     const evId =
-      claim.evidenceId.tag === "present" ? claim.evidenceId.id : null;
-    const witness = claim.meta.witness;
+      claim && claim.evidenceId.tag === "present" ? claim.evidenceId.id : null;
+    const witness = claim?.meta.witness;
     const span =
       witness?.verified &&
       typeof witness.startOffset === "number" &&
@@ -457,19 +477,93 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
         ? { startOffset: witness.startOffset, endOffset: witness.endOffset }
         : null;
 
+    const nextTarget: InspectorTarget =
+      jumpToEvidence && evId !== null
+        ? { kind: "evidence", id: evId, span }
+        : { kind: "claim", id: claimId };
+
+    const cur = state.inspectorTarget;
+    const sameTarget =
+      cur !== null &&
+      cur.kind === nextTarget.kind &&
+      cur.id === nextTarget.id;
+
     set({
       selectedClaimId: claimId,
       selectedEvidenceId: evId,
       highlightSpan: span,
-      workbenchTab: jumpToEvidence && evId !== null ? "evidence" : "claims",
+      inspectorTarget: nextTarget,
+      inspectorHistory:
+        cur && !sameTarget
+          ? [...state.inspectorHistory.slice(-19), cur]
+          : state.inspectorHistory,
     });
   },
 
   focusEvidence: (evidenceId: number, span = null) => {
+    const state = get();
+    const nextTarget: InspectorTarget = {
+      kind: "evidence",
+      id: evidenceId,
+      span,
+    };
+    const cur = state.inspectorTarget;
+    const sameTarget =
+      cur !== null &&
+      cur.kind === nextTarget.kind &&
+      cur.id === nextTarget.id;
+
     set({
+      selectedClaimId: null,
       selectedEvidenceId: evidenceId,
       highlightSpan: span,
-      workbenchTab: "evidence",
+      inspectorTarget: nextTarget,
+      inspectorHistory:
+        cur && !sameTarget
+          ? [...state.inspectorHistory.slice(-19), cur]
+          : state.inspectorHistory,
+    });
+  },
+
+  inspectView: (viewId: string) => {
+    const state = get();
+    const nextTarget: InspectorTarget = { kind: "view", id: viewId };
+    const cur = state.inspectorTarget;
+    const sameTarget =
+      cur !== null && cur.kind === "view" && cur.id === viewId;
+    set({
+      selectedClaimId: null,
+      selectedEvidenceId: null,
+      inspectorTarget: nextTarget,
+      inspectorHistory:
+        cur && !sameTarget
+          ? [...state.inspectorHistory.slice(-19), cur]
+          : state.inspectorHistory,
+    });
+  },
+
+  inspectorBack: () => {
+    const state = get();
+    if (state.inspectorHistory.length === 0) return;
+    const prev = state.inspectorHistory[state.inspectorHistory.length - 1];
+    const rest = state.inspectorHistory.slice(0, -1);
+    set({
+      inspectorTarget: prev,
+      inspectorHistory: rest,
+      selectedClaimId: prev.kind === "claim" ? prev.id : null,
+      selectedEvidenceId: prev.kind === "evidence" ? prev.id : null,
+      highlightSpan: prev.kind === "evidence" ? prev.span ?? null : null,
+    });
+  },
+
+  closeInspector: () => {
+    set({
+      inspectorTarget: null,
+      inspectorHistory: [],
+      selectedClaimId: null,
+      selectedEvidenceId: null,
+      highlightSpan: null,
+      impactHighlightClaimIds: [],
     });
   },
 
