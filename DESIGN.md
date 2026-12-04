@@ -1,8 +1,8 @@
 # CharmDec — Architecture & Verification Design
 
-**CharmDec** is a standalone, evidence-first, programmable AI research workbench built around a **formally verified epistemic ledger** (`LemmaScript` + Dafny) and a **model-checked multi-turn protocol** (`lemmascript-quint` + Quint).
+**CharmDec** is a standalone, evidence-first, MCP-connected visual research workbench built around a **LemmaScript** epistemic ledger (Dafny backend), a **Quint**-checked multi-turn protocol (`lemmascript-quint`), and live **Eigenius** formal-reasoning integration.
 
-It evolves the ideas behind `charmchat` ([DESIGN_TAINT.md](../charmchat/DESIGN_TAINT.md), [DESIGN_EIGENIUS.md](../charmchat/DESIGN_EIGENIUS.md)) from a chat app with post-hoc provenance metadata into a workspace where **evidence, derivations, and claims are the primary persistent data model** — shared across chat turns, scriptable pipelines, and an interactive Evidence Workbench UI.
+It evolves the ideas behind `charmchat` from a chat app with post-hoc provenance metadata into a workspace where **evidence, derivations, anchored claims, interactive Canvas views, and formal kernel verdicts are the primary persistent data model** — shared across external MCP agents (Antigravity, Claude Code, Cursor), built-in chat turns, scriptable pipelines, and an interactive Evidence Workbench UI.
 
 ---
 
@@ -12,79 +12,103 @@ It evolves the ideas behind `charmchat` ([DESIGN_TAINT.md](../charmchat/DESIGN_T
 2. **One epistemic engine for chat and pipelines.** Interactive chat tool calls and reusable **Epistemic Code-Mode** scripts both execute through the same `EvidenceCtx` primitives (`observe`, `declare`, `derive`, `derivePython`, `claim`) and emit the exact same `LedgerOp` events.
 3. **Verify the epistemic core, isolate the shell.** Following [TUTORIAL_GREENFIELD.md](../LemmaScript/TUTORIAL_GREENFIELD.md), all epistemic classification, anti-laundering, ceiling enforcement, DAG integrity, Rule 5 failure propagation, supersession, and summary projections live in a pure, total TypeScript core verified in **Dafny** via `LemmaScript` and checked end-to-end as a multi-turn protocol via **`lemmascript-quint`**.
 4. **Defense in depth for LLM-authored code.** LLM/user orchestration scripts run in **QuickJS-WASM** (zero ambient host authority, strict memory/CPU caps, fresh pure isolate per `ctx.derive`), while heavy scientific Python runs in **hardened, networkless Docker** (`ctx.derivePython`) with read-only JSON inputs.
-5. **Clean bridge to Eigenius.** Standalone by default (Node/TS + SQLite + MCP), with a 1-to-1 epistemic vocabulary (`observed`, `declared`, `derived`, `marked`) that maps cleanly onto Eigenius resources and formal `verified` verdicts later without rewriting the core or UI.
+5. **Live bridge to Eigenius.** Standalone by default (Node/TS + SQLite + MCP), with a 1-to-1 epistemic vocabulary (`observed`, `declared`, `derived`, `marked`) plus programmatic Eigon-JSON export (`reflection` or `prov` ontologies), formal `ReasoningSentence` → `Verdict: Holds` tracking, and first-class visual integration on the Evidence Graph, Side Inspector, and `Eigenius` tab.
 
 ---
 
 ## 2. System Architecture
 
 ```
-                         ┌─────────────────────────────────────────┐
-                         │         Shared MCP Submodule            │
-                         │   charm-mcp-servers/ + registry.json    │
-                         │  (toolClass: observation|lit|compute,   │
-                         │   effect: read|write)                   │
-                         └────────────────────┬────────────────────┘
-                                              │ stdio MCP (parallel)
-┌─────────────────────────────────────────────▼────────────────────────────────────────────┐
-│                                   charmdec/server                                        │
-│  ┌──────────────────────┐   ┌───────────────────────────┐   ┌─────────────────────────┐  │
-│  │ Multi-provider LLM   │   │ Epistemic Code-Mode Runner│   │ Exact Anchor Verifier   │  │
-│  │ Streaming + Tools    │──▶│ QuickJS-WASM (EvidenceCtx)│   │ (span / jsonpath ->     │  │
-│  │ (submit_claims,      │   │ + Docker Python derive    │   │  AnchorWitness)         │  │
-│  │  run_script)         │   └─────────────┬─────────────┘   └────────────┬────────────┘  │
-│  └──────────────────────┘                 │ LedgerOp                     │               │
-│                                           ▼                              ▼               │
-│                 ┌─────────────────────────────────────────────────────────────┐          │
-│                 │   charmdec/core  (LemmaScript -> Dafny verified TS core)    │          │
-│                 │   apply(ledger, op) · recompute(ledger) · summary(ledger)   │          │
-│                 └─────────────────────────────┬───────────────────────────────┘          │
-│                                               │ authoritative ops + blobs                │
-│                                               ▼                                          │
-│                              SQLite (ledger_ops, blobs, scripts, chat)                   │
-└───────────────────────────────────────────────┬──────────────────────────────────────────┘
-                                                │ SSE (chat + live ledger diffs)
-┌───────────────────────────────────────────────▼──────────────────────────────────────────┐
-│                                    charmdec/web                                          │
-│  Imports charmdec/core directly for projections (zero status drift with server!)         │
-│  ┌────────────────────────────────────┐  ┌────────────────────────────────────────────┐  │
-│  │ Left: Chat + Script Deck           │  │ Right: Evidence & Claim Workbench          │  │
-│  │ - Streaming chat w/ clickable [C3] │  │ - Claim Inspector + Revision History       │  │
-│  │ - Inspectable/replayable scripts   │  │ - Raw Evidence Viewer w/ exact highlights  │  │
-│  │ - Parameterized Re-run form        │  │ - Interactive Premise DAG + Impact View    │  │
-│  └────────────────────────────────────┘  └────────────────────────────────────────────┘  │
-└──────────────────────────────────────────────────────────────────────────────────────────┘
+       External Coding / Research Agents                        Upstream Biomedical MCP Servers
+     (Antigravity, Claude Code, Cursor, …)                      (CHARM-BDF/charm-mcp-servers +
+        │  Streamable HTTP (:3002/mcp)                           registry.json tool classes)
+        │  or stdio (`npm run mcp`)                                          │
+        ▼                                                                    │ stdio MCP (parallel)
+┌────────────────────────────────────────────────────────────────────────────▼──────────────┐
+│                                     charmdec/server                                       │
+│  ┌──────────────────────┐  ┌─────────────────────────┐  ┌──────────────────────────────┐  │
+│  │ CharmDec MCP Server  │  │ Epistemic Code-Mode     │  │ Exact Anchor Verifier +      │  │
+│  │ (13 tools: ledger,   │  │ QuickJS-WASM + Docker   │  │ Eigenius Promotion Exporter  │  │
+│  │  canvas, annotations,│  │ Python (`EvidenceCtx`)  │  │ (`reflection` / `prov` JSON) │  │
+│  │  Eigenius promotion) │  └────────────┬────────────┘  └──────────────┬───────────────┘  │
+│  └──────────┬───────────┘               │ LedgerOp                     │                  │
+│             │  + built-in LLM chat      ▼                              ▼                  │
+│             └────────▶┌────────────────────────────────────────────────────────┐          │
+│                       │   charmdec/core (LemmaScript -> Dafny verified core)   │          │
+│                       │   apply(ledger, op) · recompute() · summarizeLedger()  │          │
+│                       └──────────────────────────┬─────────────────────────────┘          │
+│                                                  │ authoritative ops + blobs              │
+│                                                  ▼                                        │
+│    SQLite (`node:sqlite`: ledger_ops, evidence_blobs, claim_meta, canvas_views,           │
+│            user_annotations, eigenius_promotions, scripts, script_runs, messages)         │
+│                                                  │                                        │
+│             WorkspaceEventBus ──▶ Single multiplexed SSE (`/api/events`)                  │
+└──────────────────────────────────────────────────┬────────────────────────────────────────┘
+                                                   │ REST + live SSE
+┌──────────────────────────────────────────────────▼────────────────────────────────────────┐
+│                                      charmdec/web                                         │
+│  Imports charmdec/core directly for projections (zero status drift with server!)          │
+│  ┌────────────────┐  ┌─────────────────────────────────────┐  ┌────────────────────────┐  │
+│  │ Left Sidebar   │  │ Center: Full-Width Workbench        │  │ Right Drawers          │  │
+│  │ - Workspaces   │  │ - Graph (E# -> C# -> Views ->       │  │ - Side Peek Inspector  │  │
+│  │ - MCP tools    │  │          Eigenius Kernel column)    │  │   (claim/ev/view/layer)│  │
+│  │   status       │  │ - Notebook (table/matrix/brief/img) │  │ - Collapsible Built-in │  │
+│  │ - Settings     │  │ - Eigenius (layers, verdicts, QL)   │  │   Chat Drawer          │  │
+│  │                │  │ - Claims · Evidence · Scripts       │  │                        │  │
+│  └────────────────┘  └─────────────────────────────────────┘  └────────────────────────┘  │
+└───────────────────────────────────────────────────────────────────────────────────────────┘
+                                                   │ MCP (`http://localhost:8080/mcp`)
+                                                   ▼
+                                         Eigenius Kernel &
+                                       Reasoning Institution
 ```
 
 ### Repository Layout
 
 ```
 charmdec/
-├── DESIGN.md                  # This document
-├── package.json               # Workspace root (core, specs, server, web)
-├── LemmaScript-files.txt      # CI + local `lsc check` manifest
-├── core/                      # Verified pure TypeScript core (Dafny backend)
+├── DESIGN.md                        # This document
+├── README.md                        # Quick start, MCP setup, Eigenius workflow, verification
+├── package.json                     # Workspace root (core, specs, server, web)
+├── LemmaScript-files.txt            # CI + local `lsc check` manifest
+├── .github/workflows/verify.yml     # CI: Dafny + Quint TLC + MBT + server tests + web build
+├── .agents/skills/charmdec/         # On-demand agent skill + Canvas view spec reference
+├── scripts/
+│   ├── tooling.mjs                  # Resolves LemmaScript & lemmascript-quint locally or in CI
+│   └── verify.mjs                   # Unified runner for Dafny, Quint emit, TLC, and mutation
+├── core/                            # Verified pure TypeScript core (LemmaScript -> Dafny)
 │   ├── src/
-│   │   ├── ledger.ts          # Types, epistemic rules, apply(), recompute(), summary()
-│   │   ├── ledger.dfy.gen     # Generated by `lsc gen --backend=dafny`
-│   │   └── ledger.dfy         # Hand-discharged inductive proofs (additions-only)
+│   │   ├── ledger.ts                # Types, epistemic rules, apply(), recompute(), summary()
+│   │   ├── ops.ts                   # Replay, projections, and retract impact preview helpers
+│   │   ├── ledger.dfy.gen           # Generated by `lsc check --backend=dafny`
+│   │   └── ledger.dfy               # Hand-discharged inductive proofs (additions-only)
 │   └── test/
-│       └── ledger.test.ts     # Fast unit tests (positive + negative controls)
-├── specs/                     # Quint protocol specs + mutation + MBT
-│   ├── ledger.contracts.qnt   # Emitted strictly by `lemmascript-quint check`
-│   ├── protocol.qnt           # Multi-turn, parallel tools, script reruns, retraction/supersession
-│   ├── protocol_exhaustive.qnt# Small finite instance for exhaustive TLC verification
-│   └── mbt.test.ts            # `lemmascript-quint/connect` driving the real LedgerStore
-├── server/                    # Trusted shell: Express/Fastify + SQLite + QuickJS-WASM + MCP
+│       └── ledger.test.ts           # Unit tests (positive + negative controls)
+├── specs/                           # Quint protocol specs + mutation + MBT
+│   ├── ledger.contracts.qnt         # Emitted strictly by `lemmascript-quint check`
+│   ├── contracts.manifest.json      # Contract emission manifest
+│   ├── protocol.qnt                 # Multi-turn, parallel tools, script reruns, retraction/supersession
+│   ├── protocol_exhaustive.qnt      # Small finite instance for exhaustive TLC verification
+│   ├── quint-connect.ts             # Portable `runQuintMBT` loader (local sibling or CI `.tooling/`)
+│   └── mbt.test.ts                  # `lemmascript-quint` MBT driving the real LedgerStore
+├── server/                          # Trusted shell: Express + `node:sqlite` + QuickJS-WASM + MCP
 │   └── src/
-│       ├── store/             # SQLite event-sourced LedgerStore + raw evidence blobs
-│       ├── anchors/           # Exact substring span + JSONPath verifier
-│       ├── runner/            # QuickJS-WASM EvidenceCtx + hardened Docker derivePython
-│       ├── mcp/               # Parallel MCP manager reading registry.json tool metadata
-│       ├── llm/               # Multi-provider streaming (Anthropic, OpenAI, Gemini, Vertex, Bedrock, Ollama)
-│       └── chat/              # Turn orchestrator, submit_claims + bounded repair loop
-├── web/                       # Evidence-First React SPA (Vite + Tailwind + Zustand)
-└── mcp-servers/               # Git submodule (`charm-mcp-servers`, shared with `charmchat`)
+│       ├── app.ts                   # REST API, single `/api/events` SSE bus, Streamable HTTP `/mcp`
+│       ├── store/                   # SQLite event-sourced LedgerStore, blobs, views, annotations, promotions
+│       ├── anchors/                 # Exact substring span + JSONPath verifier
+│       ├── runner/                  # QuickJS-WASM EvidenceCtx + hardened Docker derivePython
+│       ├── mcp/                     # Parallel MCP manager reading `registry.json` + error-envelope detection
+│       ├── mcp-server/              # CharmDec's own 13-tool MCP server (HTTP + stdio)
+│       ├── eigenius/                # Eigon-JSON exporter (`reflection` / `prov`) + promotion manifest
+│       ├── events/                  # `WorkspaceEventBus` for live browser sync
+│       ├── llm/                     # Multi-provider streaming (Anthropic, OpenAI, Gemini, Vertex, Bedrock, Ollama)
+│       └── chat/                    # Turn orchestrator, `submit_claims` + bounded repair loop
+├── web/                             # Full-width Evidence-First React SPA (Vite + Tailwind + Zustand)
+│   └── src/
+│       ├── stores/workspaceStore.ts # Single HMR-safe SSE stream, workspace state, inspector history
+│       ├── lib/                     # Epistemic & Eigenius UI helpers + EigenQL query builder
+│       └── components/              # Sidebar, WorkbenchPane, InspectorDrawer, ChatPane, Graph/Canvas/Eigenius/Claims/Evidence/Scripts tabs
+└── mcp-servers/                     # Git submodule (`CHARM-BDF/charm-mcp-servers`)
 ```
 
 ---
@@ -114,8 +138,8 @@ export type EvidenceId = number;
 export type ClaimId = number;
 
 export type OptId =
-  | { tag: "none" }
-  | { tag: "some"; id: number };
+  | { tag: "absent" }
+  | { tag: "present"; id: number };
 
 export type ToolClass =
   | "observation"   // Database / structured API (MediKanren, ChEMBL, ClinVar, HPA, ...)
@@ -147,7 +171,7 @@ export type ClaimStatus =
   | "certified"       // Mechanically grounded + all premises certified
   | "inferred"        // Explicit `marked` inference (or capped `derived`) on grounded premises
   | "unverified"      // Valid evidence ID, but anchor/excerpt check failed
-  | "premise-failed"  // Own local check ok, but >=1 direct/transitive premise or input evidence failed
+  | "premise_failed"  // Own local check ok, but >=1 direct/transitive premise or input evidence failed
   | "rejected"        // Invalid/empty/retracted evidence, missing premises, unknown ID, self-loop, or cycle
   | "superseded"      // Replaced by a newer ClaimId (kept permanently for audit trail!)
   | "retracted";      // Explicitly retracted by user
@@ -363,38 +387,53 @@ Unlisted/third-party servers default to `{ "toolClass": "unclassified", "effect"
 
 ---
 
-## 7. Persistence & Evidence-First UI (`charmdec/web`)
+## 7. Persistence, MCP Live Canvas, Eigenius Integration & UI
 
-### 7.1 Server-Owned SQLite Store
+### 7.1 Server-Owned SQLite Store (`node:sqlite`)
 
-Unlike `charmchat` (where the browser `PUT`s full JSON conversations back to disk), `charmdec/server` is the single source of truth via SQLite (`better-sqlite3` / `node:sqlite`):
-- `workspaces` (id, name, repair_mode, created_at, updated_at)
-- `ledger_ops` (workspace_id, seq, op_json, created_at) — authoritative append-only log replayed through verified `apply()`
-- `evidence_blobs` (workspace_id, evidence_id, tool_name, args_json, content_text, content_hash, code_text, created_at)
-- `claim_meta` (workspace_id, claim_id, statement, reasoning, anchor_json, anchor_witness_json, source_ids_json, turn_id)
-- `messages` (workspace_id, turn_id, role, content, script_run_id, created_at)
-- `scripts` (id, workspace_id, name, description, params_schema_json, source_ts, created_at, updated_at)
+`charmdec/server` is the single source of truth via Node's built-in `node:sqlite` (`WAL` mode, foreign keys enforced):
+- `workspaces` (`id`, `name`, `repair_mode`, `max_repair_rounds`, `created_at`, `updated_at`)
+- `ledger_ops` (`workspace_id`, `seq`, `op_json`, `created_at`) — authoritative append-only log replayed through verified `apply()`
+- `evidence_blobs` (`workspace_id`, `evidence_id`, `tool_name`, `args_json`, `content_text`, `pretty_text`, `content_hash`, `is_json`, `code_text`, `runtime`, `artifacts_json`, `created_at`)
+- `claim_meta` (`workspace_id`, `claim_id`, `statement`, `reasoning`, `anchor_json`, `witness_json`, `source_ids_json`, `turn_id`, `created_at`)
+- `messages` (`id`, `workspace_id`, `turn_id`, `role`, `content`, `tool_calls_json`, `claim_ids_json`, `script_run_id`, `created_at`)
+- `scripts` & `script_runs` — saved parameterized scripts and execution history
+- `canvas_views` (`id`, `workspace_id`, `slug`, `kind`, `title`, `description`, `spec_json`, `created_at`, `updated_at`) — structured `table`, `matrix`, `brief`, and `chart` views with unique `(workspace_id, slug)` upsert
+- `user_annotations` (`id`, `workspace_id`, `target_type`, `target_id`, `stance`, `body`, `status`, `resolution`, `created_at`, `updated_at`) — two-way human ↔ agent review loop (`approved` / `disputed` / `note`)
+- `eigenius_promotions` (`id`, `workspace_id`, `target_type`, `target_id`, `branch`, `layer_id`, `resource_iri`, `task_id`, `verdict`, `notes`, `created_at`) — recorded Eigenius kernel commits & verdicts
 
-### 7.2 First-Class Evidence Workbench UI
+### 7.2 MCP-Connected Live Canvas & Two-Way Annotations
 
-Two-pane layout (resizable), importing `charmdec/core` directly for status/summary/impact projections:
+CharmDec exposes itself as a 13-tool MCP server over **Streamable HTTP** (`http://localhost:3002/mcp`) and **stdio** (`npm run mcp`):
+- External agents (Antigravity, Claude Code, Cursor) query biomedical tools (`charmdec_call_tool`), inspect exact offsets (`charmdec_inspect_evidence`), run QuickJS scripts (`charmdec_run_script`), submit anchored claims (`charmdec_submit_claims`), publish live visual views (`charmdec_publish_view`), and resolve human reviewer notes (`charmdec_resolve_annotation`).
+- Every server mutation publishes a `{ workspaceId, reason }` event over `WorkspaceEventBus` to a **single multiplexed SSE stream** (`/api/events`) in the browser (deferred until after `window.load` and deduplicated across Vite HMR / React `StrictMode` so the HTTP/1.1 connection pool is never exhausted).
 
-- **Left Pane — Conversation + Script Deck**
-  - Streaming chat messages with **interactive, clickable `[C1]` badges** colored by verified status (`emerald` certified, `sky` inferred, `amber` unverified, `red` rejected/premise-failed).
-  - Embedded **Script Cards** showing the executed `EvidenceCtx` code, produced handles (`E1 → E2 → E4`), duration, and a one-click **"Save / Parameterize & Re-run"** action.
-- **Right Pane — Persistent Evidence & Claim Workbench** (always accessible, not buried in a collapsed `<details>`)
-  - **Claims Tab**: Filterable by kind/status, warrant-ratio bar (exact verified summary), revision trail pills (`1 revision`), and **"What breaks if retracted?"** impact preview (`impactedBy(claimId)`).
-  - **DAG Tab**: Interactive topological premise + evidence derivation graph (`E1 → E2 → C1 → C3`) across all turns in the workspace.
-  - **Evidence Inspector Tab**: Clicking any `[C3]` or `E2` jumps straight to the raw tool output (or derivation code + inputs for `derived` handles) with the **exact verified span / JSONPath highlighted**, plus a **"Retract evidence"** button that cascades Rule 5 live across the workspace.
+### 7.3 Programmatic Eigenius Kernel Integration (`server/src/eigenius/`)
+
+CharmDec acts as the **epistemic staging & review workbench** upstream of [Eigenius](https://github.com/eigenius/eigenius):
+- `charmdec_prepare_promotion` exports curated verified claims, backing evidence, and PubMed/DOI citations as ontology-compliant Eigon-JSON (supporting both `ontologyMode: "reflection"` for `urn:eigenius:reflection:*`-seeded kernels and `"prov"` for `urn:eigenius:prov:*`), automatically skipping disputed, unverified, or explicitly excluded artifact claims.
+- Agents load the bundle into Eigenius via `eigenius_load`, optionally formalize multi-premise synthesis claims as `urn:eigenius:reasoning:ReasoningSentence` resources carrying EigenTT `JustifiedBy` certificates (checked by Eigenius's AutoOnLoad `qc_validate_justification` gate to mint `Verdict: Holds`), and record committed layer provenance back onto CharmDec via `charmdec_record_promotion`.
+
+### 7.4 Full-Width Evidence-First Workbench UI (`charmdec/web`)
+
+Full-width workbench importing `charmdec/core` directly for status/summary/impact projections, with a calm segmented top bar, collapsible right-hand built-in Chat drawer, and non-yanking right-hand **Side Peek `InspectorDrawer`** (with back-history stack and `Esc` close):
+
+- **Graph Tab (`EvidenceGraph.tsx`):** Interactive pan/zoom SVG provenance DAG laid out in columns: raw `Evidence Sources` → `Derived Computations` → `Verified Claims` → `Synthesis Layer` → `Notebook Views` → **`Eigenius Kernel`** layers (indigo for `Loaded`, emerald for `Verified · Holds`). Hovering any node traces its full transitive upstream + downstream lineage; clicking any node opens it in the Side Inspector without leaving the tab.
+- **Notebook Tab (`CanvasTab.tsx`):** Live rendered `brief`, `matrix`, `table`, and `chart` views with clickable `C#`/`E#` pills, inline human annotation bars, and live Rule 5 broken-backing indicators (while keeping intentional `gap` matrix cells neutral).
+- **Eigenius Tab (`EigeniusTab.tsx`):** Committed kernel layers, KPI strip (layers, promoted claims/evidence, verified verdicts), clickable promoted resources with Eigenius URNs, ready-to-copy **EigenQL** queries, and a **Not Yet Promoted / Excluded** panel distinguishing filtered artifacts from synthesis claims ready for formalization.
+- **Claims, Evidence & Scripts Tabs:** Filterable claim ledger (Assisted vs. Strict Audit toggle, revision trail, hover what-if retract impact), raw payload inspector with exact verified span highlighting, and saved/parameterized Script Deck.
 
 ---
 
-## 8. Phased Implementation Plan
+## 8. Implementation & Verification Status
 
-| Phase | Deliverable | Exit Criteria |
+| Phase | Deliverable | Status |
 |---|---|---|
-| **Phase 0** | `charmdec/DESIGN.md` (this doc) | Design locked |
-| **Phase 1** | `charmdec/core` + `charmdec/specs` (Verified Core First) | `lsc check` (Dafny) passes with 0 errors; `lemmascript-quint check` emits cleanly; `lemmascript-quint mutate` kills all contract clauses; `lemmascript-quint verify --verifier=tlc` passes exhaustively; `quint-connect` MBT passes against in-memory & SQLite store |
-| **Phase 2** | Shared `charm-mcp-servers` submodule + `registry.json` | 11 MCP servers extracted, builds cleanly, wired into both `charmchat` and `charmdec` |
-| **Phase 3** | `charmdec/server` | SQLite event-sourced `LedgerStore`, exact `span`/`jsonpath` anchor verifier, QuickJS-WASM `EvidenceCtx` runner + hardened Docker `derivePython`, parallel MCP client, multi-provider streaming + `submit_claims` w/ bounded repair |
-| **Phase 4** | `charmdec/web` | Two-pane Evidence Workbench UI (clickable `[C1]` → highlighted raw evidence, interactive cross-turn DAG, live Retract & Script Re-run, revision trail), end-to-end tests |
+| **Phase 0** | `charmdec/DESIGN.md` | Complete |
+| **Phase 1** | `charmdec/core` + `charmdec/specs` (LemmaScript Dafny proofs, Quint contract emit, exhaustive TLC `Safety` proof, mutation adequacy, `quint-connect` MBT) | **Shipped & CI-verified** |
+| **Phase 2** | Shared `CHARM-BDF/charm-mcp-servers` submodule + declarative `registry.json` | **Shipped** |
+| **Phase 3** | `charmdec/server` (SQLite event-sourced store, exact `span`/`jsonpath` anchors, QuickJS-WASM + Docker Python runner, parallel MCP client, multi-provider chat + bounded repair) | **Shipped** |
+| **Phase 4** | Full-width Workbench UI (interactive SVG Evidence Graph, non-yanking Side Peek Inspector, Claims, Evidence, Script Deck, collapsible Chat drawer) | **Shipped** |
+| **Phase 5** | MCP-Connected Live Canvas (`:3002/mcp` + stdio, live `table`/`matrix`/`brief`/`chart` views, two-way human ↔ agent annotations, on-demand `.agents/skills/charmdec` skill) | **Shipped** |
+| **Phase 6** | Eigenius Kernel Integration (`charmdec_prepare_promotion`, `charmdec_record_promotion`, `ReasoningSentence` → `Verdict: Holds` workflow, Graph/Inspector/`Eigenius` tab UI) | **Shipped** |
+| **Phase 7** | GitHub Actions CI (`.github/workflows/verify.yml` running `npm run verify:all`: Dafny, Quint emit + TLC, core/MBT/server tests, web build, and generated-file drift check) | **Shipped** |
