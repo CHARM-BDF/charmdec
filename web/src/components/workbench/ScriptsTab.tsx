@@ -1,30 +1,100 @@
 import { useState } from "react";
-import { Play, Save, CheckCircle2, XCircle, Loader2 } from "lucide-react";
+import { Play, Save, Sparkles, CheckCircle2, XCircle, Loader2 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
+import type { HydratedEvidence } from "../../types.ts";
 
-const STARTER_SCRIPT = `export async function run(ctx: any, params: { gene: string }) {
-  // 1. OBSERVE: query a database MCP tool (replace with any connected server tool)
-  const norm = await ctx.observe("id-finder__get-normalizer-info", {
-    entities: params.gene,
-  });
+const STARTER_SCRIPT = `export async function run(ctx: any, params: { drug: string; gene: string }) {
+  // 1. OBSERVE + DECLARE in parallel across connected MCP servers
+  const [drugInfo, papers] = await Promise.all([
+    ctx.observe("chembl__get-drug-details", {
+      drug_identifier: params.drug,
+      include_activities: true,
+    }),
+    ctx.declare("pubmed__search", {
+      terms: [
+        { term: params.drug },
+        { term: params.gene, operator: "AND" },
+      ],
+    }),
+  ]);
 
-  // 2. DERIVE: pure isolated JS/TS transform in a fresh QuickJS-WASM isolate
-  const summary = await ctx.derive("summarize", { norm }, ({ norm }) => ({
-    gene: params.gene,
-    raw: norm,
-  }));
+  // 2. DERIVE: pure capability-free QuickJS isolate (only explicit inputs allowed)
+  const summary = await ctx.derive(
+    "summarize-drug-gene",
+    { drugInfo, papers },
+    ({ drugInfo, papers }) => {
+      const dText = String(drugInfo || "");
+      const pText = String(papers || "");
+      const chemblMatch = dText.match(/\\*\\*ChEMBL ID\\*\\*:\\s*(\\S+)/);
+      const mechMatch = dText.match(/\\*\\*Mechanism\\*\\*:\\s*([^\\n]+)/);
+      const pmids = Array.from(
+        new Set(
+          (pText.match(/\\*\\*PMID:\\*\\*\\s*(\\d+)/g) || []).map((m: string) =>
+            m.replace(/\\*\\*PMID:\\*\\*\\s*/, "PMID:")
+          )
+        )
+      );
+      return {
+        chemblId: chemblMatch ? chemblMatch[1] : "unknown",
+        mechanism: mechMatch ? mechMatch[1].trim() : "unknown",
+        pmidCount: pmids.length,
+        topPmids: pmids.slice(0, 5),
+      };
+    }
+  );
 
-  // 3. CLAIM: register a mechanically verified derived claim
-  await ctx.claim({
+  // 3. CLAIM: register a mechanically verified derived claim via JSONPath anchor
+  const c1 = await ctx.claim({
     kind: "derived",
-    statement: \`Normalized entity record gathered for \${params.gene}\`,
+    statement: \`\${params.drug} (\${summary.value.chemblId}, \${summary.value.mechanism}) has \${summary.value.pmidCount} PubMed articles co-mentioning \${params.gene}.\`,
     evidence: summary,
-    anchor: { type: "jsonpath", path: "$.gene", expected: params.gene },
+    anchor: {
+      type: "jsonpath",
+      path: "$.chemblId",
+      expected: summary.value.chemblId,
+    },
+    sourceIds: summary.value.topPmids,
   });
 
-  return summary.value;
+  return { ...summary.value, claim: c1.label };
 }
 `;
+
+function generateScriptFromEvidence(evidence: HydratedEvidence[]): string {
+  const validMcp = evidence.filter(
+    e =>
+      e.status === "valid" &&
+      e.meta.runtime === "mcp" &&
+      (e.toolClass === "observation" || e.toolClass === "literature")
+  );
+  if (validMcp.length === 0) return STARTER_SCRIPT;
+
+  const lines: string[] = [
+    `export async function run(ctx: any) {`,
+    `  // Generated deterministically from ${validMcp.length} valid MCP calls in this workspace`,
+  ];
+  const varNames: string[] = [];
+  validMcp.forEach((ev, idx) => {
+    const varName = `e${idx + 1}`;
+    varNames.push(varName);
+    const fn = ev.toolClass === "literature" ? "ctx.declare" : "ctx.observe";
+    lines.push(
+      `  const ${varName} = await ${fn}(${JSON.stringify(ev.meta.toolName)}, ${JSON.stringify(ev.meta.args)});`
+    );
+  });
+  lines.push("");
+  lines.push(
+    `  const replay = await ctx.derive("replay-summary", { ${varNames.join(", ")} }, (inputs) => ({`
+  );
+  lines.push(`    captured: Object.keys(inputs).length,`);
+  lines.push(
+    `    sizes: Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, typeof v === "string" ? v.length : JSON.stringify(v ?? "").length])),`
+  );
+  lines.push(`  }));`);
+  lines.push(`  return replay.value;`);
+  lines.push(`}`);
+  return lines.join("\n") + "\n";
+}
 
 export default function ScriptsTab() {
   const snapshot = useWorkspaceStore(s => s.snapshot);
@@ -35,7 +105,9 @@ export default function ScriptsTab() {
   const focusClaim = useWorkspaceStore(s => s.focusClaim);
 
   const [sourceTs, setSourceTs] = useState(STARTER_SCRIPT);
-  const [paramsText, setParamsText] = useState('{\n  "gene": "TMPRSS2"\n}');
+  const [paramsText, setParamsText] = useState(
+    '{\n  "drug": "enzalutamide",\n  "gene": "TMPRSS2"\n}'
+  );
   const [scriptName, setScriptName] = useState("");
   const [runFeedback, setRunFeedback] = useState<string | null>(null);
 
@@ -86,19 +158,39 @@ export default function ScriptsTab() {
   return (
     <div className="h-full overflow-y-auto p-3.5 space-y-4 text-xs">
       <div className="space-y-2">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="font-semibold text-zinc-700 dark:text-zinc-200">
             Epistemic Code-Mode Editor (QuickJS-WASM)
           </div>
-          <button
-            type="button"
-            disabled={isRunning}
-            onClick={handleRun}
-            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-teal-600 text-white font-medium hover:bg-teal-700 disabled:opacity-50"
-          >
-            {isRunning ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
-            Run Script
-          </button>
+          <div className="flex items-center gap-1.5">
+            {snapshot.evidence.some(
+              e => e.status === "valid" && e.meta.runtime === "mcp"
+            ) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSourceTs(generateScriptFromEvidence(snapshot.evidence));
+                  setParamsText("{}");
+                  setRunFeedback(
+                    "Generated replay script from valid MCP calls in this workspace."
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 font-medium hover:bg-zinc-50 dark:hover:bg-zinc-800"
+              >
+                <Sparkles size={12} className="text-teal-500" />
+                Generate from Workspace
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={handleRun}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-teal-600 text-white font-medium hover:bg-teal-700 disabled:opacity-50"
+            >
+              {isRunning ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
+              Run Script
+            </button>
+          </div>
         </div>
 
         <textarea
