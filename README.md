@@ -1,6 +1,6 @@
 # CharmDec
 
-An evidence-first, MCP-connected visual research workbench backed by a **LemmaScript** epistemic ledger ([LemmaScript](https://github.com/midspiral/LemmaScript)), a **Quint**-verified multi-turn protocol ([lemmascript-quint](https://github.com/midspiral/lemmascript-quint)), and **Eigenius** formal reasoning.
+An evidence-first, MCP-connected visual research workbench backed by a **LemmaScript** epistemic ledger ([LemmaScript](https://github.com/midspiral/LemmaScript)), a **Quint**-verified multi-turn protocol ([lemmascript-quint](https://github.com/midspiral/lemmascript-quint)), and **Eigenius** ([eigenius.io](https://eigenius.io)) formal reasoning.
 
 Connect your external coding/research agent (Antigravity, Claude Code, Cursor, etc.) to CharmDec via **MCP** so the agent can programmatically query biomedical tools, run sandboxed derivations, submit verified claims, read/resolve your annotations, and push live interactive views (**Tables, Evidence Matrices, Research Briefs, and Charts**) directly to your browser canvas.
 
