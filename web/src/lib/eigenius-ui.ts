@@ -134,18 +134,18 @@ export function buildEigenqlQuery(layer?: EigeniusLayerSummary): string {
   if (isReasoning) {
     return [
       `MATCH "urn:eigenius:reasoning:ReasoningSentence"(?s) {`,
-      `  "urn:eigenius:core:label": ?label,`,
+      `  "urn:eigenius:core:short_name": ?name,`,
       `  "urn:eigenius:core:description": ?desc`,
       `}`,
-      `RETURN [] { sentence: ?s, label: ?label, description: ?desc }`,
+      `RETURN [] { sentence: ?s, name: ?name, description: ?desc }`,
     ].join("\n");
   }
 
   return [
     `MATCH "urn:eigenius:reflection:DeclaredResource"(?r) {`,
-    `  "urn:eigenius:core:label": ?label,`,
+    `  "urn:eigenius:core:short_name": ?name,`,
     `  "urn:eigenius:core:description": ?desc`,
     `}`,
-    `RETURN [] { resource: ?r, label: ?label, description: ?desc }`,
+    `RETURN [] { resource: ?r, name: ?name, description: ?desc }`,
   ].join("\n");
 }
