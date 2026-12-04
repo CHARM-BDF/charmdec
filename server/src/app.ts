@@ -371,6 +371,51 @@ export function createApp(deps: AppDeps): express.Express {
   });
 
   // -------------------------------------------------------------------------
+  // Eigenius Promotion Links
+  // -------------------------------------------------------------------------
+
+  app.get("/api/workspaces/:id/promotions", (req, res) => {
+    res.json(store.getPromotions(req.params.id));
+  });
+
+  app.post("/api/workspaces/:id/promotions", (req, res) => {
+    const ws = store.getWorkspace(req.params.id);
+    if (!ws) {
+      res.status(404).json({ error: "Workspace not found" });
+      return;
+    }
+    const { targetType, targetId, branch, layerId, resourceIri, taskId, verdict, notes } =
+      req.body as {
+        targetType: "evidence" | "claim" | "workspace";
+        targetId: string;
+        branch: string;
+        layerId: string;
+        resourceIri: string;
+        taskId?: string;
+        verdict?: string;
+        notes?: string;
+      };
+    if (!targetType || !targetId || !branch || !layerId || !resourceIri) {
+      res.status(400).json({
+        error: "targetType, targetId, branch, layerId, and resourceIri are required",
+      });
+      return;
+    }
+    const rec = store.recordPromotion(ws.id, {
+      targetType,
+      targetId,
+      branch,
+      layerId,
+      resourceIri,
+      taskId,
+      verdict,
+      notes,
+    });
+    bus.emitChange(ws.id, `eigenius_promoted:${layerId.slice(0, 12)}`);
+    res.status(201).json(rec);
+  });
+
+  // -------------------------------------------------------------------------
   // Epistemic Code-Mode Scripts (Save & Direct Replay)
   // -------------------------------------------------------------------------
 

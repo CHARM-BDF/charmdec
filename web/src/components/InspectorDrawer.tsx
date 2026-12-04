@@ -30,7 +30,55 @@ import {
   statusLabel,
 } from "../lib/epistemic-ui.ts";
 import AnnotationBar from "./workbench/AnnotationBar.tsx";
-import type { ClaimStatus } from "../types.ts";
+import type { ClaimStatus, EigeniusPromotionRecord } from "../types.ts";
+
+function EigeniusPromotionCard({
+  promotions,
+}: {
+  promotions: EigeniusPromotionRecord[];
+}) {
+  if (promotions.length === 0) return null;
+  return (
+    <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-900/70 bg-indigo-50/50 dark:bg-indigo-950/25 p-3 space-y-2">
+      <div className="text-[10px] font-semibold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+        Promoted to Eigenius
+      </div>
+      {promotions.map(p => (
+        <div
+          key={p.id}
+          className="rounded-lg bg-white/80 dark:bg-zinc-900/70 border border-indigo-200/60 dark:border-indigo-900/50 p-2 space-y-1 text-[11px]"
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="font-mono font-semibold text-indigo-800 dark:text-indigo-200">
+              {p.branch}
+            </span>
+            {p.verdict && (
+              <span className="text-[9px] uppercase font-semibold px-1.5 py-0.2 rounded-full bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200">
+                {p.verdict}
+              </span>
+            )}
+          </div>
+          <div className="font-mono text-[10px] text-zinc-500 break-all">
+            layer: {p.layerId}
+          </div>
+          <div className="font-mono text-[10px] text-zinc-600 dark:text-zinc-300 break-all">
+            {p.resourceIri}
+          </div>
+          {p.taskId && (
+            <div className="font-mono text-[10px] text-zinc-400">
+              task: {p.taskId}
+            </div>
+          )}
+          {p.notes && (
+            <div className="text-[11px] text-zinc-600 dark:text-zinc-300">
+              {p.notes}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 function ClaimIcon({ status }: { status: ClaimStatus }) {
   switch (status) {
@@ -108,6 +156,9 @@ export default function InspectorDrawer() {
     const impactIds = previewRetractClaimImpact(snapshot.ledger, claim.id);
     const anns = (snapshot.annotations || []).filter(
       a => a.targetType === "claim" && a.targetId === String(claim.id)
+    );
+    const claimPromotions = (snapshot.promotions || []).filter(
+      p => p.targetType === "claim" && p.targetId === String(claim.id)
     );
 
     const witness = claim.meta.witness;
@@ -324,6 +375,9 @@ export default function InspectorDrawer() {
             </div>
           )}
 
+          {/* Eigenius Kernel Promotion Record */}
+          <EigeniusPromotionCard promotions={claimPromotions} />
+
           {/* Reviewer Feedback */}
           <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 space-y-1.5">
             <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
@@ -358,6 +412,9 @@ export default function InspectorDrawer() {
     const impactIds = previewRetractEvidenceImpact(snapshot.ledger, ev.id);
     const anns = (snapshot.annotations || []).filter(
       a => a.targetType === "evidence" && a.targetId === String(ev.id)
+    );
+    const evPromotions = (snapshot.promotions || []).filter(
+      p => p.targetType === "evidence" && p.targetId === String(ev.id)
     );
 
     const text = ev.meta.prettyText || ev.meta.contentText || "(empty)";
@@ -560,6 +617,9 @@ export default function InspectorDrawer() {
               )}
             </div>
           )}
+
+          {/* Eigenius Kernel Promotion Record */}
+          <EigeniusPromotionCard promotions={evPromotions} />
 
           {/* Payload with exact anchor highlight */}
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 overflow-hidden">

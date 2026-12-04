@@ -29,9 +29,11 @@ import type {
   CanvasViewSpec,
   ChatMessageRecord,
   ClaimMeta,
+  EigeniusPromotionRecord,
   EvidenceMeta,
   HydratedClaim,
   HydratedEvidence,
+  PromotionTargetType,
   RepairMode,
   ScriptParamSpec,
   ScriptRecord,
@@ -225,6 +227,21 @@ export class SqliteLedgerStore {
         resolution TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS eigenius_promotions (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        target_type TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        layer_id TEXT NOT NULL,
+        resource_iri TEXT NOT NULL,
+        task_id TEXT,
+        verdict TEXT,
+        notes TEXT,
+        created_at TEXT NOT NULL,
         FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
       );
 
@@ -964,6 +981,81 @@ export class SqliteLedgerStore {
   }
 
   // -------------------------------------------------------------------------
+  // Eigenius Promotion Provenance Links
+  // -------------------------------------------------------------------------
+
+  recordPromotion(
+    workspaceId: string,
+    opts: {
+      targetType: PromotionTargetType;
+      targetId: string;
+      branch: string;
+      layerId: string;
+      resourceIri: string;
+      taskId?: string;
+      verdict?: string;
+      notes?: string;
+    }
+  ): EigeniusPromotionRecord {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO eigenius_promotions
+         (id, workspace_id, target_type, target_id, branch, layer_id, resource_iri, task_id, verdict, notes, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        workspaceId,
+        opts.targetType,
+        opts.targetId,
+        opts.branch,
+        opts.layerId,
+        opts.resourceIri,
+        opts.taskId ?? null,
+        opts.verdict ?? null,
+        opts.notes ?? null,
+        now
+      );
+    this.touchWorkspace(workspaceId);
+    return {
+      id,
+      workspaceId,
+      targetType: opts.targetType,
+      targetId: opts.targetId,
+      branch: opts.branch,
+      layerId: opts.layerId,
+      resourceIri: opts.resourceIri,
+      ...(opts.taskId ? { taskId: opts.taskId } : {}),
+      ...(opts.verdict ? { verdict: opts.verdict } : {}),
+      ...(opts.notes ? { notes: opts.notes } : {}),
+      createdAt: now,
+    };
+  }
+
+  getPromotions(workspaceId: string): EigeniusPromotionRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM eigenius_promotions WHERE workspace_id = ? ORDER BY created_at DESC, rowid DESC`
+      )
+      .all(workspaceId) as Array<Record<string, unknown>>;
+    return rows.map(r => ({
+      id: String(r.id),
+      workspaceId: String(r.workspace_id),
+      targetType: r.target_type as PromotionTargetType,
+      targetId: String(r.target_id),
+      branch: String(r.branch),
+      layerId: String(r.layer_id),
+      resourceIri: String(r.resource_iri),
+      ...(r.task_id ? { taskId: String(r.task_id) } : {}),
+      ...(r.verdict ? { verdict: String(r.verdict) } : {}),
+      ...(r.notes ? { notes: String(r.notes) } : {}),
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  // -------------------------------------------------------------------------
   // Hydrated Workspace Snapshot (for UI + API)
   // -------------------------------------------------------------------------
 
@@ -1012,6 +1104,7 @@ export class SqliteLedgerStore {
       scriptRuns: this.getScriptRuns(workspaceId),
       views: this.getViews(workspaceId),
       annotations: this.getAnnotations(workspaceId),
+      promotions: this.getPromotions(workspaceId),
     };
   }
 

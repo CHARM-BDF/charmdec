@@ -82,3 +82,15 @@ dumping long walls of raw tool JSON into chat.
      addressed with a crisp 1-sentence resolution explaining what changed.
    - In chat with the user, summarize high-level findings and point to the
      updated Canvas views rather than repeating full tables verbatim.
+
+6. **Programmatic Promotion to Eigenius (When Eigenius MCP Is Connected)**
+   - Call `charmdec_prepare_promotion` to filter certified, non-disputed claims
+     and emit both:
+     - `eigonJsonString` conforming to Eigenius's bootstrap `prov` and
+       `reference` ontologies (load via `eigenius_load`), and
+     - `formalizationDocument` (submit via `eigenius_formalize_document` to
+       lift claims into kernel-checked `eigentt:proposition` terms).
+   - Once Eigenius commits a layer (or completes a formalization/verification
+     task), call `charmdec_record_promotion` with the returned `branch`,
+     `layerId`, `resourceIri`s from `manifest`, and `verdict` so promoted nodes
+     light up with an `Eigenius` / `Verified` badge on the Evidence Graph.

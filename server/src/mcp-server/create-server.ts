@@ -20,6 +20,7 @@ import {
   previewRetractEvidenceImpact,
   summarizeLedger,
 } from "../../../core/src/ops.js";
+import { buildEigeniusPromotionBundle } from "../eigenius/export.js";
 import type {
   AnchorSpec,
   CanvasViewKind,
@@ -27,6 +28,7 @@ import type {
   ClaimKind,
   EvidenceStatus,
   OptId,
+  PromotionTargetType,
   RepairMode,
 } from "../types.js";
 
@@ -360,6 +362,87 @@ export const CHARMDEC_MCP_TOOL_LIST = [
       required: ["workspaceId", "annotationId"],
     },
   },
+  {
+    name: "charmdec_prepare_promotion",
+    description:
+      "Prepare a programmatic Eigenius promotion bundle from verified CharmDec claims and their backing evidence. Emits strict Eigon-JSON conforming to Eigenius's bootstrap `prov` and `reference` ontologies (ready for `eigenius_load`), plus a clean prose document ready for `eigenius_formalize_document`, plus a manifest mapping `E#`/`C#` to minted IRIs.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspaceId: {
+          type: "string",
+          description: "Workspace ID (omit to use the most recently updated workspace)",
+        },
+        claimIds: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Optional list of claims to promote (e.g. ['C1', 'C5', 'C7']). Omit to promote all certified non-disputed claims.",
+        },
+        includeInferred: {
+          type: "boolean",
+          description: "Include `inferred` claims in addition to `certified` (default: false)",
+        },
+        includeDisputed: {
+          type: "boolean",
+          description:
+            "Include claims with an open `disputed` reviewer annotation (default: false)",
+        },
+        namespace: {
+          type: "string",
+          description: "Optional Eigenius IRI prefix (default: urn:eigenius:charmdec:<wsSlug>)",
+        },
+        docId: {
+          type: "string",
+          description: "Optional docId for `eigenius_formalize_document`",
+        },
+      },
+    },
+  },
+  {
+    name: "charmdec_record_promotion",
+    description:
+      "Record Eigenius kernel commit/formalization provenance (`branch`, `layerId`, `resourceIri`, optional `verdict`/`taskId`) back onto CharmDec claims/evidence so they display an Eigenius badge live on the Evidence Graph and Side Inspector.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspaceId: { type: "string" },
+        branch: {
+          type: "string",
+          description: "Eigenius branch name (e.g. 'main' or 'doc-tmprss2')",
+        },
+        layerId: {
+          type: "string",
+          description: "Content-addressed Eigenius LayerId returned by eigenius_load / task",
+        },
+        entries: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              targetType: {
+                type: "string",
+                enum: ["evidence", "claim", "workspace"],
+              },
+              targetId: {
+                type: "string",
+                description: "'E1'/'C1', 0-based index string, or 'workspace'",
+              },
+              resourceIri: { type: "string" },
+              verdict: {
+                type: "string",
+                description: "e.g. 'loaded', 'formalized', 'verified', 'cut'",
+              },
+              taskId: { type: "string" },
+              notes: { type: "string" },
+            },
+            required: ["targetType", "targetId", "resourceIri"],
+          },
+        },
+      },
+      required: ["workspaceId", "branch", "layerId", "entries"],
+    },
+  },
 ] as const;
 
 export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
@@ -475,6 +558,7 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
             })),
             openAnnotations,
             allAnnotationsCount: snap.annotations.length,
+            promotions: snap.promotions,
           });
         }
 
@@ -787,6 +871,72 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
           if (!ann) return fail("Annotation not found.");
           bus.emitChange(wsId, `annotation_resolved:${ann.id}`);
           return ok({ annotation: ann });
+        }
+
+        case "charmdec_prepare_promotion": {
+          const wsId = resolveWorkspaceId();
+          if (!wsId) return fail("Workspace ID is required.");
+          const snap = store.getWorkspaceSnapshot(wsId);
+          if (!snap) return fail(`Workspace ${wsId} not found.`);
+
+          const claimIds = args.claimIds
+            ? normalizeIdList(args.claimIds, "C")
+            : undefined;
+          const bundle = buildEigeniusPromotionBundle(snap, {
+            claimIds,
+            includeInferred: Boolean(args.includeInferred),
+            includeDisputed: Boolean(args.includeDisputed),
+            namespace:
+              typeof args.namespace === "string" && args.namespace.trim()
+                ? args.namespace.trim()
+                : undefined,
+            docId:
+              typeof args.docId === "string" && args.docId.trim()
+                ? args.docId.trim()
+                : undefined,
+          });
+          return ok(bundle);
+        }
+
+        case "charmdec_record_promotion": {
+          const wsId = resolveWorkspaceId();
+          if (!wsId) return fail("Workspace ID is required.");
+          const branch = String(args.branch || "main").trim();
+          const layerId = String(args.layerId || "").trim();
+          const entries = Array.isArray(args.entries)
+            ? (args.entries as Array<Record<string, unknown>>)
+            : [];
+          if (!layerId || entries.length === 0) {
+            return fail("layerId and non-empty entries array are required.");
+          }
+
+          const recorded = entries.map(entry => {
+            const targetType = String(entry.targetType || "claim") as PromotionTargetType;
+            let normalizedTargetId = String(entry.targetId ?? "").trim();
+            if (targetType === "claim") {
+              const idx = parseIndex(normalizedTargetId, "C");
+              if (idx !== null) normalizedTargetId = String(idx);
+            } else if (targetType === "evidence") {
+              const idx = parseIndex(normalizedTargetId, "E");
+              if (idx !== null) normalizedTargetId = String(idx);
+            } else {
+              normalizedTargetId = normalizedTargetId || "workspace";
+            }
+
+            return store.recordPromotion(wsId, {
+              targetType,
+              targetId: normalizedTargetId,
+              branch,
+              layerId,
+              resourceIri: String(entry.resourceIri || ""),
+              taskId: entry.taskId ? String(entry.taskId) : undefined,
+              verdict: entry.verdict ? String(entry.verdict) : undefined,
+              notes: entry.notes ? String(entry.notes) : undefined,
+            });
+          });
+
+          bus.emitChange(wsId, `eigenius_promoted:${layerId.slice(0, 12)}`);
+          return ok({ recordedCount: recorded.length, promotions: recorded });
         }
 
         default:

@@ -192,6 +192,30 @@ export default function EvidenceGraph() {
     return map;
   }, [snapshot?.annotations]);
 
+  // Latest Eigenius promotion record per node key
+  const promotionsByKey = useMemo(() => {
+    const map = new Map<
+      string,
+      { branch: string; layerId: string; verdict?: string }
+    >();
+    for (const p of snapshot?.promotions || []) {
+      const key =
+        p.targetType === "evidence"
+          ? `ev:${p.targetId}`
+          : p.targetType === "claim"
+            ? `cl:${p.targetId}`
+            : "";
+      if (key && !map.has(key)) {
+        map.set(key, {
+          branch: p.branch,
+          layerId: p.layerId,
+          verdict: p.verdict,
+        });
+      }
+    }
+    return map;
+  }, [snapshot?.promotions]);
+
   // Build layered DAG layout
   const { nodes, edges, colHeaders, graphWidth, graphHeight } = useMemo(() => {
     if (!snapshot) {
@@ -908,6 +932,7 @@ export default function EvidenceGraph() {
             const isDimmed = isFocusActive && !isHighlighted;
             const isImpacted = impactSet.has(node.key);
             const ann = annotationCounts.get(node.key);
+            const promo = promotionsByKey.get(node.key);
 
             if (node.kind === "evidence" && node.evidence) {
               const ev = node.evidence;
@@ -977,18 +1002,28 @@ export default function EvidenceGraph() {
 
                   <div className="flex items-center justify-between text-[10px] text-zinc-400">
                     <span className="truncate capitalize">{ev.toolClass}</span>
-                    {ann && (
-                      <span
-                        className={`inline-flex items-center gap-0.5 px-1.5 rounded-full text-[9px] font-semibold ${
-                          ann.disputed
-                            ? "bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300"
-                            : "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"
-                        }`}
-                      >
-                        <MessageSquare size={8} />
-                        {ann.open}
-                      </span>
-                    )}
+                    <div className="flex items-center gap-1">
+                      {promo && (
+                        <span
+                          title={`Promoted to Eigenius (${promo.branch} @ ${promo.layerId.slice(0, 12)})`}
+                          className="px-1.5 py-0.2 rounded-full text-[9px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800"
+                        >
+                          Eigenius
+                        </span>
+                      )}
+                      {ann && (
+                        <span
+                          className={`inline-flex items-center gap-0.5 px-1.5 rounded-full text-[9px] font-semibold ${
+                            ann.disputed
+                              ? "bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300"
+                              : "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"
+                          }`}
+                        >
+                          <MessageSquare size={8} />
+                          {ann.open}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </button>
               );
@@ -1034,6 +1069,18 @@ export default function EvidenceGraph() {
                       </span>
                     </div>
                     <div className="flex items-center gap-1">
+                      {promo && (
+                        <span
+                          title={`Promoted to Eigenius (${promo.branch} @ ${promo.layerId.slice(0, 12)})${promo.verdict ? ` · ${promo.verdict}` : ""}`}
+                          className={`px-1.5 py-0.2 rounded-full text-[9px] font-semibold border ${
+                            promo.verdict === "verified"
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800"
+                              : "bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800"
+                          }`}
+                        >
+                          {promo.verdict === "verified" ? "Verified" : "Eigenius"}
+                        </span>
+                      )}
                       {isImpacted && (
                         <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded-full bg-rose-600 text-white">
                           breaks

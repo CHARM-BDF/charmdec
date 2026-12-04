@@ -237,6 +237,22 @@ export interface UserAnnotationRecord {
   updatedAt: string;
 }
 
+export type PromotionTargetType = "evidence" | "claim" | "workspace";
+
+export interface EigeniusPromotionRecord {
+  id: string;
+  workspaceId: string;
+  targetType: PromotionTargetType;
+  targetId: string;
+  branch: string;
+  layerId: string;
+  resourceIri: string;
+  taskId?: string;
+  verdict?: string;
+  notes?: string;
+  createdAt: string;
+}
+
 export interface WorkspaceSnapshot {
   workspace: Workspace;
   ledger: Ledger;
@@ -248,6 +264,7 @@ export interface WorkspaceSnapshot {
   scriptRuns: ScriptRunRecord[];
   views: CanvasViewRecord[];
   annotations: UserAnnotationRecord[];
+  promotions: EigeniusPromotionRecord[];
 }
 
 export type ProviderName =
