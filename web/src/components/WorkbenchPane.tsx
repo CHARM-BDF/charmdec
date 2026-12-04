@@ -7,6 +7,7 @@ import {
   FileSearch,
   Code2,
   MessageSquare,
+  PanelLeftOpen,
   PanelRightClose,
   Pencil,
   Check,
@@ -30,6 +31,8 @@ export default function WorkbenchPane() {
   const tab = useWorkspaceStore(s => s.workbenchTab);
   const setTab = useWorkspaceStore(s => s.setWorkbenchTab);
   const liveConnected = useWorkspaceStore(s => s.liveConnected);
+  const sidebarOpen = useWorkspaceStore(s => s.sidebarOpen);
+  const setSidebarOpen = useWorkspaceStore(s => s.setSidebarOpen);
   const chatDrawerOpen = useWorkspaceStore(s => s.chatDrawerOpen);
   const setChatDrawerOpen = useWorkspaceStore(s => s.setChatDrawerOpen);
   const renameWorkspace = useWorkspaceStore(s => s.renameWorkspace);
@@ -113,8 +116,18 @@ export default function WorkbenchPane() {
     <section className="flex-1 min-w-0 flex flex-col bg-zinc-50/40 dark:bg-zinc-950">
       {/* Single Calm Top Header Bar */}
       <header className="h-13 px-4 py-2 border-b border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/80 flex items-center justify-between gap-3">
-        {/* Left: Workspace Title (click to rename) + quiet health & MCP live dot */}
+        {/* Left: Optional Sidebar Re-open + Workspace Title (click to rename) + quiet health & MCP live dot */}
         <div className="flex items-center gap-2.5 min-w-0">
+          {!sidebarOpen && (
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              title="Show sidebar (⌘B)"
+              className="p-1.5 -ml-1 rounded-md text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors flex-shrink-0"
+            >
+              <PanelLeftOpen size={15} />
+            </button>
+          )}
           {editingName ? (
             <form
               onSubmit={e => {

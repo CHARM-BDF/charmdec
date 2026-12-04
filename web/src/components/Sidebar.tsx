@@ -8,6 +8,7 @@ import {
   RefreshCw,
   ChevronUp,
   ChevronDown,
+  PanelLeftClose,
 } from "lucide-react";
 import { useWorkspaceStore } from "../stores/workspaceStore.ts";
 import { TOOL_CLASS_BADGE } from "../lib/epistemic-ui.ts";
@@ -31,6 +32,7 @@ export default function Sidebar() {
   const mcpServers = useWorkspaceStore(s => s.mcpServers);
   const reconnectMcp = useWorkspaceStore(s => s.reconnectMcp);
   const setSettingsOpen = useWorkspaceStore(s => s.setSettingsOpen);
+  const setSidebarOpen = useWorkspaceStore(s => s.setSidebarOpen);
 
   const [toolsExpanded, setToolsExpanded] = useState(false);
   const connectedCount = mcpServers.filter(s => s.connected).length;
@@ -45,14 +47,24 @@ export default function Sidebar() {
           </div>
           <span className="text-sm font-semibold tracking-tight">CharmDec</span>
         </div>
-        <button
-          type="button"
-          onClick={() => setSettingsOpen(true)}
-          title="Settings"
-          className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
-        >
-          <Settings size={14} />
-        </button>
+        <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            title="Settings"
+            className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+          >
+            <Settings size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(false)}
+            title="Hide sidebar (⌘B)"
+            className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+          >
+            <PanelLeftClose size={14} />
+          </button>
+        </div>
       </div>
 
       {/* New workspace */}

@@ -70,9 +70,10 @@ interface AppState {
   activeWorkspaceId: string | null;
   snapshot: WorkspaceSnapshot | null;
 
-  // Live MCP/SSE connection & collapsible chat drawer
+  // Live MCP/SSE connection & collapsible drawers
   liveConnected: boolean;
   lastLiveEvent: string | null;
+  sidebarOpen: boolean;
   chatDrawerOpen: boolean;
   isCreatingWorkspace: boolean;
 
@@ -111,6 +112,7 @@ interface AppState {
   renameWorkspace: (name: string) => Promise<void>;
   deleteWorkspace: (id: string) => Promise<void>;
   setRepairMode: (mode: RepairMode) => Promise<void>;
+  setSidebarOpen: (open: boolean) => void;
   setChatDrawerOpen: (open: boolean) => void;
 
   sendMessage: (content: string) => Promise<void>;
@@ -166,6 +168,10 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
 
   liveConnected: false,
   lastLiveEvent: null,
+  sidebarOpen:
+    typeof window !== "undefined"
+      ? window.localStorage.getItem("charmdec.sidebarOpen") !== "false"
+      : true,
   chatDrawerOpen: false,
   isCreatingWorkspace: false,
 
@@ -379,6 +385,13 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
       apiGet<Workspace[]>("/workspaces"),
     ]);
     set({ snapshot, workspaces });
+  },
+
+  setSidebarOpen: (open: boolean) => {
+    try {
+      window.localStorage.setItem("charmdec.sidebarOpen", String(open));
+    } catch {}
+    set({ sidebarOpen: open });
   },
 
   setChatDrawerOpen: (open: boolean) => set({ chatDrawerOpen: open }),
