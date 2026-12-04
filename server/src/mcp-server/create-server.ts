@@ -396,6 +396,12 @@ export const CHARMDEC_MCP_TOOL_LIST = [
           type: "string",
           description: "Optional docId for `eigenius_formalize_document`",
         },
+        ontologyMode: {
+          type: "string",
+          enum: ["reflection", "prov"],
+          description:
+            "Target Eigenius bootstrap ontology ('reflection' for ObservedResource/DeclaredResource, 'prov' for prov:Agent/Activity/Source). Default: 'reflection'.",
+        },
       },
     },
   },
@@ -893,6 +899,10 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
             docId:
               typeof args.docId === "string" && args.docId.trim()
                 ? args.docId.trim()
+                : undefined,
+            ontologyMode:
+              args.ontologyMode === "prov" || args.ontologyMode === "reflection"
+                ? args.ontologyMode
                 : undefined,
           });
           return ok(bundle);

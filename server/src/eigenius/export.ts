@@ -4,6 +4,8 @@ import type {
   WorkspaceSnapshot,
 } from "../types.js";
 
+export type EigeniusOntologyMode = "prov" | "reflection";
+
 export interface PreparePromotionOptions {
   /** Optional explicit 0-based claim IDs to promote (default: all eligible certified claims). */
   claimIds?: number[];
@@ -15,6 +17,13 @@ export interface PreparePromotionOptions {
   namespace?: string;
   /** Optional docId for `eigenius_formalize_document` (default: `charmdec-<wsSlug>`). */
   docId?: string;
+  /**
+   * Which Eigenius bootstrap provenance ontology the target kernel uses:
+   * - `"prov"`: newer `urn:eigenius:prov:*` ontology (`Agent`, `Activity`, `Source`, `*Trace`)
+   * - `"reflection"`: `urn:eigenius:reflection:*` ontology (`ObservedResource`, `DeclaredResource`)
+   * Default: `"reflection"` (matches currently seeded Docker stacks; pass `"prov"` for `prov`-seeded chains).
+   */
+  ontologyMode?: EigeniusOntologyMode;
 }
 
 export interface PromotionManifestEntry {
@@ -218,68 +227,85 @@ export function buildEigeniusPromotionBundle(
     .map(id => claimsById.get(id)!)
     .filter(Boolean);
 
-  // Build Eigon-JSON resources conforming strictly to Eigenius bootstrap ontologies
+  const ontologyMode: EigeniusOntologyMode = opts.ontologyMode || "reflection";
+
+  // Build Eigon-JSON resources conforming strictly to the selected Eigenius bootstrap ontology
   const eigonJson: Array<Record<string, unknown>> = [];
   const manifest: PromotionManifestEntry[] = [];
 
   const agentIri = `${ns}:agent:charmdec`;
-  eigonJson.push({
-    "@id": agentIri,
-    "urn:eigenius:core:is_a": ["urn:eigenius:prov:Agent"],
-    "urn:eigenius:core:short_name": "charmdec",
-    "urn:eigenius:core:description": `CharmDec evidence-first research workbench (workspace ${snapshot.workspace.id}: ${snapshot.workspace.name})`,
-  });
+  if (ontologyMode === "prov") {
+    eigonJson.push({
+      "@id": agentIri,
+      "urn:eigenius:core:is_a": ["urn:eigenius:prov:Agent"],
+      "urn:eigenius:core:short_name": "charmdec",
+      "urn:eigenius:core:description": `CharmDec evidence-first research workbench (workspace ${snapshot.workspace.id}: ${snapshot.workspace.name})`,
+    });
+  }
 
-  // 1. Evidence Activities, Sources, and ObservationTrace / ProgramTrace
+  // 1. Evidence resources
   for (const ev of orderedEv) {
     const num = ev.id + 1;
     const actIri = `${ns}:activity:e${num}`;
     const srcIri = `${ns}:evidence:e${num}`;
     const traceIri = `${ns}:trace:e${num}`;
 
-    const activityRes: Record<string, unknown> = {
-      "@id": actIri,
-      "urn:eigenius:core:is_a": ["urn:eigenius:prov:Activity"],
-      "urn:eigenius:core:short_name": `${ev.label}_${ev.meta.toolName}`,
-      "urn:eigenius:core:description": `CharmDec ${ev.toolClass} tool invocation: ${ev.meta.toolName} (runtime=${ev.meta.runtime || "mcp"}, sha256=${ev.meta.contentHash})`,
-      "urn:eigenius:prov:was_associated_with": agentIri,
-      "urn:eigenius:prov:completed_at": ev.meta.createdAt,
-    };
-    if (ev.derivedFrom.length > 0) {
-      activityRes["urn:eigenius:prov:used"] = ev.derivedFrom.map(
-        pid => `${ns}:evidence:e${pid + 1}`
-      );
+    if (ontologyMode === "prov") {
+      const activityRes: Record<string, unknown> = {
+        "@id": actIri,
+        "urn:eigenius:core:is_a": ["urn:eigenius:prov:Activity"],
+        "urn:eigenius:core:short_name": `${ev.label}_${ev.meta.toolName}`,
+        "urn:eigenius:core:description": `CharmDec ${ev.toolClass} tool invocation: ${ev.meta.toolName} (runtime=${ev.meta.runtime || "mcp"}, sha256=${ev.meta.contentHash})`,
+        "urn:eigenius:prov:was_associated_with": agentIri,
+        "urn:eigenius:prov:completed_at": ev.meta.createdAt,
+      };
+      if (ev.derivedFrom.length > 0) {
+        activityRes["urn:eigenius:prov:used"] = ev.derivedFrom.map(
+          pid => `${ns}:evidence:e${pid + 1}`
+        );
+      }
+      eigonJson.push(activityRes);
+
+      eigonJson.push({
+        "@id": srcIri,
+        "urn:eigenius:core:is_a": ["urn:eigenius:prov:Source"],
+        "urn:eigenius:core:short_name": ev.label,
+        "urn:eigenius:core:description": `CharmDec ${ev.label} (${ev.meta.toolName}, class=${ev.toolClass}, status=${ev.status}, sha256=${ev.meta.contentHash})`,
+        "urn:eigenius:prov:was_generated_by": actIri,
+        "urn:eigenius:prov:was_attributed_to": agentIri,
+      });
+
+      const traceClass =
+        ev.toolClass === "compute"
+          ? "urn:eigenius:prov:ProgramTrace"
+          : "urn:eigenius:prov:ObservationTrace";
+
+      eigonJson.push({
+        "@id": traceIri,
+        "urn:eigenius:core:is_a": [traceClass],
+        "urn:eigenius:prov:resource": srcIri,
+        "urn:eigenius:prov:was_generated_by": actIri,
+        "urn:eigenius:prov:timestamp": ev.meta.createdAt,
+      });
+    } else {
+      // `reflection` bootstrap ontology (`ObservedResource`)
+      eigonJson.push({
+        "@id": srcIri,
+        "urn:eigenius:core:is_a": ["urn:eigenius:reflection:ObservedResource"],
+        "urn:eigenius:core:short_name": ev.label,
+        "urn:eigenius:core:description": `CharmDec ${ev.label} (${ev.meta.toolName}, class=${ev.toolClass}, status=${ev.status}, sha256=${ev.meta.contentHash})`,
+        "urn:eigenius:reflection:source": `charmdec:${ev.meta.toolName} (runtime=${ev.meta.runtime || "mcp"}, sha256=${ev.meta.contentHash})`,
+        "urn:eigenius:reflection:observed_at": ev.meta.createdAt,
+        "urn:eigenius:reflection:timestamp": ev.meta.createdAt,
+      });
     }
-    eigonJson.push(activityRes);
-
-    eigonJson.push({
-      "@id": srcIri,
-      "urn:eigenius:core:is_a": ["urn:eigenius:prov:Source"],
-      "urn:eigenius:core:short_name": ev.label,
-      "urn:eigenius:core:description": `CharmDec ${ev.label} (${ev.meta.toolName}, class=${ev.toolClass}, status=${ev.status}, sha256=${ev.meta.contentHash})`,
-      "urn:eigenius:prov:was_generated_by": actIri,
-      "urn:eigenius:prov:was_attributed_to": agentIri,
-    });
-
-    const traceClass =
-      ev.toolClass === "compute"
-        ? "urn:eigenius:prov:ProgramTrace"
-        : "urn:eigenius:prov:ObservationTrace";
-
-    eigonJson.push({
-      "@id": traceIri,
-      "urn:eigenius:core:is_a": [traceClass],
-      "urn:eigenius:prov:resource": srcIri,
-      "urn:eigenius:prov:was_generated_by": actIri,
-      "urn:eigenius:prov:timestamp": ev.meta.createdAt,
-    });
 
     manifest.push({
       targetType: "evidence",
       targetId: String(ev.id),
       label: ev.label,
       resourceIri: srcIri,
-      traceIri,
+      traceIri: ontologyMode === "prov" ? traceIri : srcIri,
       kind: ev.toolClass,
     });
   }
@@ -324,7 +350,7 @@ export function buildEigeniusPromotionBundle(
     claimRefsMap.set(c.id, refIris);
   }
 
-  // 3. Promoted Claims (prov:Source + prov:DeclarationTrace + reference:Citation)
+  // 3. Promoted Claims & Literature Citations
   for (const c of orderedClaims) {
     const num = c.id + 1;
     const claimIri = `${ns}:claim:c${num}`;
@@ -333,61 +359,92 @@ export function buildEigeniusPromotionBundle(
     const witnessQuote = c.meta.witness?.matchedText
       ? ` Verified excerpt: "${c.meta.witness.matchedText.slice(0, 240)}"`
       : "";
-    const rationale = `${c.meta.statement}${witnessQuote}`;
+    const backingNote =
+      c.evidenceId.tag === "present"
+        ? ` Grounded in ${ns}:evidence:e${c.evidenceId.id + 1}.`
+        : "";
+    const rationale = `${c.meta.statement}${witnessQuote}${backingNote}`;
 
-    const claimRes: Record<string, unknown> = {
-      "@id": claimIri,
-      "urn:eigenius:core:is_a": ["urn:eigenius:prov:Source"],
-      "urn:eigenius:core:short_name": c.label,
-      "urn:eigenius:core:description": `[CharmDec ${c.effectiveKind} · ${c.status}] ${c.meta.statement}`,
-      "urn:eigenius:prov:was_attributed_to": agentIri,
-      "urn:eigenius:prov:rationale": rationale,
-    };
-
-    if (c.evidenceId.tag === "present") {
-      claimRes["urn:eigenius:prov:had_primary_source"] =
-        `${ns}:evidence:e${c.evidenceId.id + 1}`;
-    } else if (c.premises.length > 0) {
-      claimRes["urn:eigenius:prov:had_primary_source"] =
-        `${ns}:claim:c${c.premises[0] + 1}`;
-    }
-    eigonJson.push(claimRes);
-
-    const declTrace: Record<string, unknown> = {
-      "@id": traceIri,
-      "urn:eigenius:core:is_a": ["urn:eigenius:prov:DeclarationTrace"],
-      "urn:eigenius:prov:resource": claimIri,
-      "urn:eigenius:prov:was_attributed_to": agentIri,
-      "urn:eigenius:prov:timestamp": c.meta.createdAt,
-      "urn:eigenius:prov:rationale": rationale,
-    };
-    if (c.evidenceId.tag === "present") {
-      declTrace["urn:eigenius:prov:had_primary_source"] =
-        `${ns}:evidence:e${c.evidenceId.id + 1}`;
-    }
-    eigonJson.push(declTrace);
-
-    // Emit reference:Citation resources linking this claim to its cited works
-    const refIris = claimRefsMap.get(c.id) || [];
-    refIris.forEach((refIri, idx) => {
-      eigonJson.push({
-        "@id": `${ns}:citation:c${num}-ref${idx + 1}`,
-        "urn:eigenius:core:is_a": ["urn:eigenius:reference:Citation"],
-        "urn:eigenius:reference:cites": refIri,
-        "urn:eigenius:reference:citation_type":
-          "urn:eigenius:reference:cites_as_evidence",
-        "urn:eigenius:reference:reference_label": c.label,
+    if (ontologyMode === "prov") {
+      const claimRes: Record<string, unknown> = {
+        "@id": claimIri,
+        "urn:eigenius:core:is_a": ["urn:eigenius:prov:Source"],
+        "urn:eigenius:core:short_name": c.label,
+        "urn:eigenius:core:description": `[CharmDec ${c.effectiveKind} · ${c.status}] ${c.meta.statement}`,
         "urn:eigenius:prov:was_attributed_to": agentIri,
-        "urn:eigenius:prov:rationale": c.meta.statement,
+        "urn:eigenius:prov:rationale": rationale,
+      };
+
+      if (c.evidenceId.tag === "present") {
+        claimRes["urn:eigenius:prov:had_primary_source"] =
+          `${ns}:evidence:e${c.evidenceId.id + 1}`;
+      } else if (c.premises.length > 0) {
+        claimRes["urn:eigenius:prov:had_primary_source"] =
+          `${ns}:claim:c${c.premises[0] + 1}`;
+      }
+      eigonJson.push(claimRes);
+
+      const declTrace: Record<string, unknown> = {
+        "@id": traceIri,
+        "urn:eigenius:core:is_a": ["urn:eigenius:prov:DeclarationTrace"],
+        "urn:eigenius:prov:resource": claimIri,
+        "urn:eigenius:prov:was_attributed_to": agentIri,
+        "urn:eigenius:prov:timestamp": c.meta.createdAt,
+        "urn:eigenius:prov:rationale": rationale,
+      };
+      if (c.evidenceId.tag === "present") {
+        declTrace["urn:eigenius:prov:had_primary_source"] =
+          `${ns}:evidence:e${c.evidenceId.id + 1}`;
+      }
+      eigonJson.push(declTrace);
+
+      const refIris = claimRefsMap.get(c.id) || [];
+      refIris.forEach((refIri, idx) => {
+        eigonJson.push({
+          "@id": `${ns}:citation:c${num}-ref${idx + 1}`,
+          "urn:eigenius:core:is_a": ["urn:eigenius:reference:Citation"],
+          "urn:eigenius:reference:cites": refIri,
+          "urn:eigenius:reference:citation_type":
+            "urn:eigenius:reference:cites_as_evidence",
+          "urn:eigenius:reference:reference_label": c.label,
+          "urn:eigenius:prov:was_attributed_to": agentIri,
+          "urn:eigenius:prov:rationale": c.meta.statement,
+        });
       });
-    });
+    } else {
+      // `reflection` bootstrap ontology (`DeclaredResource` + `reference:Citation`)
+      eigonJson.push({
+        "@id": claimIri,
+        "urn:eigenius:core:is_a": ["urn:eigenius:reflection:DeclaredResource"],
+        "urn:eigenius:core:short_name": c.label,
+        "urn:eigenius:core:description": `[CharmDec ${c.effectiveKind} · ${c.status}] ${c.meta.statement}`,
+        "urn:eigenius:reflection:declared_by": `charmdec:${snapshot.workspace.id}`,
+        "urn:eigenius:reflection:rationale": rationale,
+        "urn:eigenius:reflection:timestamp": c.meta.createdAt,
+      });
+
+      const refIris = claimRefsMap.get(c.id) || [];
+      refIris.forEach((refIri, idx) => {
+        eigonJson.push({
+          "@id": `${ns}:citation:c${num}-ref${idx + 1}`,
+          "urn:eigenius:core:is_a": ["urn:eigenius:reference:Citation"],
+          "urn:eigenius:reference:cites": refIri,
+          "urn:eigenius:reference:citation_type":
+            "urn:eigenius:reference:cites_as_evidence",
+          "urn:eigenius:reference:reference_label": c.label,
+          "urn:eigenius:reflection:declared_by": `charmdec:${snapshot.workspace.id}`,
+          "urn:eigenius:reflection:rationale": c.meta.statement,
+          "urn:eigenius:reflection:timestamp": c.meta.createdAt,
+        });
+      });
+    }
 
     manifest.push({
       targetType: "claim",
       targetId: String(c.id),
       label: c.label,
       resourceIri: claimIri,
-      traceIri,
+      traceIri: ontologyMode === "prov" ? traceIri : claimIri,
       kind: c.effectiveKind,
     });
   }

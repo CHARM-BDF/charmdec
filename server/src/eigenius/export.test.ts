@@ -89,7 +89,24 @@ test("buildEigeniusPromotionBundle emits valid Eigenius prov + reference Eigon-J
     });
 
     const snap = store.getWorkspaceSnapshot(ws.id)!;
-    const bundle = buildEigeniusPromotionBundle(snap);
+    const bundle = buildEigeniusPromotionBundle(snap, { ontologyMode: "prov" });
+    const reflBundle = buildEigeniusPromotionBundle(snap, {
+      ontologyMode: "reflection",
+    });
+    assert.ok(
+      reflBundle.eigonJson.some(r =>
+        (r["urn:eigenius:core:is_a"] as string[]).includes(
+          "urn:eigenius:reflection:ObservedResource"
+        )
+      )
+    );
+    assert.ok(
+      reflBundle.eigonJson.some(r =>
+        (r["urn:eigenius:core:is_a"] as string[]).includes(
+          "urn:eigenius:reflection:DeclaredResource"
+        )
+      )
+    );
 
     assert.equal(bundle.summary.includedClaims, 2);
     assert.equal(bundle.summary.includedEvidence, 2);
