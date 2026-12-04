@@ -1,5 +1,13 @@
-import { useEffect, useRef } from "react";
-import { Ban, Code2, Hash, Zap } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertCircle,
+  Ban,
+  Code2,
+  Eye,
+  EyeOff,
+  FlaskConical,
+  Hash,
+} from "lucide-react";
 import { previewRetractEvidenceImpact } from "../../../../core/src/ops.ts";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 import {
@@ -16,16 +24,26 @@ export default function EvidenceTab() {
   const focusEvidence = useWorkspaceStore(s => s.focusEvidence);
   const focusClaim = useWorkspaceStore(s => s.focusClaim);
   const retractEvidence = useWorkspaceStore(s => s.retractEvidence);
-  const setImpactHighlight = useWorkspaceStore(s => s.setImpactHighlight);
-  const setWorkbenchTab = useWorkspaceStore(s => s.setWorkbenchTab);
+  const whatIfEvidenceIds = useWorkspaceStore(s => s.whatIfEvidenceIds);
+  const toggleWhatIfEvidence = useWorkspaceStore(s => s.toggleWhatIfEvidence);
+
+  const [showNonValid, setShowNonValid] = useState(false);
+  const [confirmRetract, setConfirmRetract] = useState(false);
 
   const markRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
+    setConfirmRetract(false);
     if (markRef.current) {
       markRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
     }
   }, [selectedEvidenceId, highlightSpan?.startOffset, highlightSpan?.endOffset]);
+
+  const validCount = useMemo(
+    () => (snapshot?.evidence || []).filter(e => e.status === "valid").length,
+    [snapshot?.evidence]
+  );
+  const nonValidCount = (snapshot?.evidence.length ?? 0) - validCount;
 
   if (!snapshot) return null;
 
@@ -39,8 +57,16 @@ export default function EvidenceTab() {
     );
   }
 
+  const shouldFilter = !showNonValid && validCount > 0;
+  const visibleEvidence = shouldFilter
+    ? snapshot.evidence.filter(
+        e => e.status === "valid" || e.id === selectedEvidenceId
+      )
+    : snapshot.evidence;
+
   const activeEv =
-    snapshot.evidence.find(e => e.id === selectedEvidenceId) ||
+    visibleEvidence.find(e => e.id === selectedEvidenceId) ||
+    visibleEvidence[visibleEvidence.length - 1] ||
     snapshot.evidence[snapshot.evidence.length - 1];
 
   const linkedClaims = snapshot.claims.filter(
@@ -66,31 +92,89 @@ export default function EvidenceTab() {
     <div className="flex flex-col h-full">
       {/* Horizontal evidence selector strip */}
       <div className="px-3 py-2 border-b border-zinc-200 dark:border-zinc-800 flex items-center gap-1.5 overflow-x-auto bg-zinc-50/70 dark:bg-zinc-900/40">
-        {snapshot.evidence.map(ev => {
+        {nonValidCount > 0 && validCount > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowNonValid(v => !v)}
+            title="Show or hide error, empty, and retracted evidence records"
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium flex-shrink-0 border transition-colors ${
+              showNonValid
+                ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                : "border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
+            }`}
+          >
+            {showNonValid ? <Eye size={11} /> : <EyeOff size={11} />}
+            <span>
+              {showNonValid ? "Showing" : "Hidden"} errors/empty ({nonValidCount})
+            </span>
+          </button>
+        )}
+
+        {visibleEvidence.map(ev => {
           const isSelected = ev.id === activeEv.id;
+          const isError = ev.status === "error";
+          const isEmpty = ev.status === "empty";
+          const isRetracted = ev.status === "retracted";
           const cited = snapshot.claims.some(
             c =>
               c.status !== "superseded" &&
               c.evidenceId.tag === "present" &&
               c.evidenceId.id === ev.id
           );
+
+          const pillStyle = isError
+            ? isSelected
+              ? "border-rose-500 bg-rose-100 text-rose-900 dark:bg-rose-950/80 dark:text-rose-200 font-semibold"
+              : "border-rose-300 dark:border-rose-800/80 bg-rose-50/70 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 hover:border-rose-400"
+            : isRetracted
+              ? isSelected
+                ? "border-rose-400 border-dashed bg-rose-50 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 font-semibold"
+                : "border-rose-300/70 border-dashed bg-zinc-50 dark:bg-zinc-900 text-zinc-400 hover:border-rose-400"
+              : isEmpty
+                ? isSelected
+                  ? "border-zinc-400 border-dashed bg-zinc-100 text-zinc-800 dark:bg-zinc-800 dark:text-zinc-200 font-semibold"
+                  : "border-zinc-300 dark:border-zinc-700 border-dashed bg-zinc-50/60 dark:bg-zinc-900/50 text-zinc-400 hover:border-zinc-400"
+                : isSelected
+                  ? "border-emerald-500 bg-emerald-50 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200 font-semibold"
+                  : "border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:border-zinc-400";
+
           return (
             <button
               key={ev.id}
               type="button"
               onClick={() => focusEvidence(ev.id, null)}
-              className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] flex-shrink-0 border transition-colors ${
-                isSelected
-                  ? "border-emerald-500 bg-emerald-50 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200 font-semibold"
-                  : "border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:border-zinc-400"
-              }`}
+              className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] flex-shrink-0 border transition-colors ${pillStyle}`}
             >
-              <span className="font-mono">{ev.label}</span>
+              {isError && (
+                <AlertCircle
+                  size={11}
+                  className="text-rose-500 dark:text-rose-400 shrink-0"
+                />
+              )}
               <span
-                className={`text-[9px] px-1 rounded uppercase ${TOOL_CLASS_BADGE[ev.toolClass]}`}
+                className={`font-mono ${isError || isRetracted ? "line-through" : ""}`}
               >
-                {ev.toolClass.slice(0, 3)}
+                {ev.label}
               </span>
+              {isError ? (
+                <span className="text-[9px] px-1 rounded uppercase font-semibold bg-rose-500/20 text-rose-700 dark:text-rose-300">
+                  err
+                </span>
+              ) : isEmpty ? (
+                <span className="text-[9px] px-1 rounded uppercase font-semibold bg-zinc-200/80 dark:bg-zinc-800 text-zinc-500">
+                  empty
+                </span>
+              ) : isRetracted ? (
+                <span className="text-[9px] px-1 rounded uppercase font-semibold bg-rose-500/15 text-rose-600 dark:text-rose-400">
+                  ret
+                </span>
+              ) : (
+                <span
+                  className={`text-[9px] px-1 rounded uppercase ${TOOL_CLASS_BADGE[ev.toolClass]}`}
+                >
+                  {ev.toolClass.slice(0, 3)}
+                </span>
+              )}
               {!cited && ev.status === "valid" && (
                 <span
                   title="Uncited evidence"
@@ -152,32 +236,69 @@ export default function EvidenceTab() {
           </div>
 
           {activeEv.status === "valid" && (
-            <div className="flex items-center gap-1.5 flex-shrink-0">
-              {impactIds.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setImpactHighlight(impactIds);
-                    setWorkbenchTab("claims");
-                  }}
-                  title="Inspect claims that would break if this evidence is retracted"
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-medium bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 hover:bg-amber-100"
-                >
-                  <Zap size={11} />
-                  Breaks {impactIds.length} claim{impactIds.length !== 1 ? "s" : ""}
-                </button>
-              )}
+            <div className="flex items-center gap-1.5 flex-shrink-0 flex-wrap">
               <button
                 type="button"
-                onClick={() => retractEvidence(activeEv.id)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-medium bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100"
+                onClick={() => toggleWhatIfEvidence(activeEv.id)}
+                title="Safely simulate retracting this evidence without modifying the ledger"
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-medium border transition-colors ${
+                  whatIfEvidenceIds.includes(activeEv.id)
+                    ? "bg-amber-100 text-amber-900 border-amber-400 dark:bg-amber-900/60 dark:text-amber-200 dark:border-amber-700"
+                    : "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 hover:bg-amber-100"
+                }`}
               >
-                <Ban size={11} />
-                Retract
+                <FlaskConical size={11} />
+                {whatIfEvidenceIds.includes(activeEv.id)
+                  ? "Stop simulating"
+                  : impactIds.length > 0
+                    ? `What-if (breaks ${impactIds.length})`
+                    : "What-if retract"}
               </button>
+              {confirmRetract ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmRetract(false);
+                      void retractEvidence(activeEv.id);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-semibold bg-rose-600 text-white hover:bg-rose-700"
+                  >
+                    <Ban size={11} />
+                    Confirm retract
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmRetract(false)}
+                    className="px-1.5 py-1 rounded-md text-[10px] text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  >
+                    Cancel
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmRetract(true)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-medium bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100"
+                >
+                  <Ban size={11} />
+                  Retract
+                </button>
+              )}
             </div>
           )}
         </div>
+
+        {/* Clear visual callout for error / empty / retracted evidence */}
+        {activeEv.status === "error" && (
+          <div className="flex items-center gap-2 rounded-lg border border-rose-200 dark:border-rose-900 bg-rose-50/80 dark:bg-rose-950/40 px-3 py-2 text-[11px] text-rose-700 dark:text-rose-300">
+            <AlertCircle size={14} className="shrink-0" />
+            <span>
+              <strong>Tool call failed</strong> — recorded in the ledger for
+              auditability, excluded from grounding claims or derivations.
+            </span>
+          </div>
+        )}
 
         {/* Linked claims */}
         {linkedClaims.length > 0 && (
