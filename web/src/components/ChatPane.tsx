@@ -5,11 +5,10 @@ import {
   Send,
   Square,
   Wrench,
-  Shield,
-  Lock,
   Sparkles,
   Code2,
   AlertCircle,
+  X,
 } from "lucide-react";
 import { useWorkspaceStore } from "../stores/workspaceStore.ts";
 import { STATUS_BADGE, statusLabel } from "../lib/epistemic-ui.ts";
@@ -134,10 +133,9 @@ export default function ChatPane() {
 
   const sendMessage = useWorkspaceStore(s => s.sendMessage);
   const stopStreaming = useWorkspaceStore(s => s.stopStreaming);
-  const setRepairMode = useWorkspaceStore(s => s.setRepairMode);
   const focusClaim = useWorkspaceStore(s => s.focusClaim);
   const focusEvidence = useWorkspaceStore(s => s.focusEvidence);
-  const setWorkbenchTab = useWorkspaceStore(s => s.setWorkbenchTab);
+  const setChatDrawerOpen = useWorkspaceStore(s => s.setChatDrawerOpen);
 
   const [input, setInput] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
@@ -159,8 +157,6 @@ export default function ChatPane() {
     sendMessage(msg);
   };
 
-  const repairMode = snapshot?.workspace.repairMode ?? "assisted";
-
   const markdownComponents = {
     p: ({ children }: { children?: React.ReactNode }) => (
       <p>{renderInlineClaimBadges(children, claimsByLabel, focusClaim)}</p>
@@ -174,13 +170,13 @@ export default function ChatPane() {
   };
 
   return (
-    <section className="flex-1 min-w-[360px] flex flex-col border-r border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950">
-      {/* Header bar */}
-      <header className="px-4 py-2.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2 flex-wrap">
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="text-sm font-semibold truncate">
-            {snapshot?.workspace.name || "Loading..."}
-          </div>
+    <aside className="w-[420px] max-w-[46vw] flex-shrink-0 flex flex-col border-l border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 shadow-lg">
+      {/* Drawer Header */}
+      <header className="px-3.5 py-2.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+          <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">
+            Chat
+          </span>
           {settings && (
             <div className="flex items-center gap-1 text-[11px]">
               <select
@@ -203,7 +199,7 @@ export default function ChatPane() {
               <select
                 value={settings.model}
                 onChange={e => saveSettings({ model: e.target.value })}
-                className="rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 px-1.5 py-0.5 text-[11px] font-mono max-w-[180px]"
+                className="rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 px-1.5 py-0.5 text-[11px] font-mono max-w-[165px]"
                 title="Select model"
               >
                 {(models[settings.provider] || [settings.model]).map(m => (
@@ -216,45 +212,14 @@ export default function ChatPane() {
           )}
         </div>
 
-        {/* Assisted vs Strict Audit mode toggle */}
-        <div className="flex items-center gap-1.5 flex-shrink-0">
-          <div className="inline-flex rounded-lg border border-zinc-200 dark:border-zinc-700 p-0.5 text-[11px] bg-zinc-50 dark:bg-zinc-900">
-            <button
-              type="button"
-              onClick={() => setRepairMode("assisted")}
-              title="Allow up to 2 bounded supersession repairs with full audit trail"
-              className={`flex items-center gap-1 px-2 py-0.5 rounded-md transition-colors ${
-                repairMode === "assisted"
-                  ? "bg-white dark:bg-zinc-800 text-emerald-700 dark:text-emerald-300 shadow-sm font-medium"
-                  : "text-zinc-500"
-              }`}
-            >
-              <Shield size={11} />
-              Assisted
-            </button>
-            <button
-              type="button"
-              onClick={() => setRepairMode("strict")}
-              title="Strict audit mode: 0 in-loop repairs (first claim submission is final)"
-              className={`flex items-center gap-1 px-2 py-0.5 rounded-md transition-colors ${
-                repairMode === "strict"
-                  ? "bg-white dark:bg-zinc-800 text-amber-700 dark:text-amber-300 shadow-sm font-medium"
-                  : "text-zinc-500"
-              }`}
-            >
-              <Lock size={11} />
-              Strict Audit
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={() => setWorkbenchTab("scripts")}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-teal-300 dark:border-teal-800 text-teal-700 dark:text-teal-300 bg-teal-50/70 dark:bg-teal-950/40 text-[11px] font-medium hover:bg-teal-100/70 dark:hover:bg-teal-950/70"
-          >
-            <Code2 size={12} />
-            Script Deck
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setChatDrawerOpen(false)}
+          title="Collapse chat drawer"
+          className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex-shrink-0"
+        >
+          <X size={14} />
+        </button>
       </header>
 
       {/* Message stream */}
@@ -374,6 +339,6 @@ export default function ChatPane() {
           )}
         </div>
       </form>
-    </section>
+    </aside>
   );
 }

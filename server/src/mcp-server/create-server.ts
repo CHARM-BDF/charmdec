@@ -1,0 +1,800 @@
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+} from "@modelcontextprotocol/sdk/types.js";
+import type { SqliteLedgerStore } from "../store/sqlite-store.js";
+import type { MCPManager } from "../mcp/manager.js";
+import type { WorkspaceEventBus } from "../events/bus.js";
+import {
+  hasSourceLocator,
+  parseJsonPath,
+  resolveJsonPath,
+  verifyAnchor,
+} from "../anchors/verify.js";
+import {
+  executeEpistemicScript,
+  isEmptyToolOutput,
+} from "../runner/quickjs-runner.js";
+import {
+  previewRetractEvidenceImpact,
+  summarizeLedger,
+} from "../../../core/src/ops.js";
+import type {
+  AnchorSpec,
+  CanvasViewKind,
+  CanvasViewSpec,
+  ClaimKind,
+  EvidenceStatus,
+  OptId,
+  RepairMode,
+} from "../types.js";
+
+function parseIndex(raw: unknown, prefix: "E" | "C"): number | null {
+  if (typeof raw === "number" && Number.isInteger(raw) && raw >= 0) return raw;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().replace(/^\[|\]$/g, "");
+  const m = new RegExp(`^${prefix}(\\d+)$`, "i").exec(trimmed);
+  if (m) {
+    const n = Number.parseInt(m[1], 10);
+    return n >= 1 ? n - 1 : null;
+  }
+  if (/^\d+$/.test(trimmed)) return Number.parseInt(trimmed, 10);
+  return null;
+}
+
+function normalizeIdList(raw: unknown, prefix: "E" | "C"): number[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: number[] = [];
+  for (const item of raw) {
+    const idx = parseIndex(item, prefix);
+    if (idx !== null) out.push(idx);
+  }
+  return out;
+}
+
+/**
+ * Normalize human-friendly `E1`/`C1` strings inside view specs into 0-based
+ * numeric indices so agents can pass either `["E1", "E2"]` or `[0, 1]`.
+ */
+function normalizeViewSpec(kind: CanvasViewKind, spec: unknown): CanvasViewSpec {
+  const s = (spec || {}) as Record<string, unknown>;
+  if (kind === "table" && Array.isArray(s.rows)) {
+    return {
+      columns: Array.isArray(s.columns) ? s.columns : [],
+      rows: s.rows.map((r: Record<string, unknown>) => ({
+        ...(r.id ? { id: String(r.id) } : {}),
+        cells: (r.cells as Record<string, string | number | boolean | null>) || {},
+        ...(r.evidenceIds
+          ? { evidenceIds: normalizeIdList(r.evidenceIds, "E") }
+          : {}),
+        ...(r.claimIds ? { claimIds: normalizeIdList(r.claimIds, "C") } : {}),
+        ...(r.note ? { note: String(r.note) } : {}),
+      })),
+    };
+  }
+  if (kind === "matrix" && Array.isArray(s.rows)) {
+    return {
+      columns: Array.isArray(s.columns) ? s.columns.map(String) : [],
+      rows: s.rows.map((r: Record<string, unknown>) => {
+        const rawCells = (r.cells as Record<string, Record<string, unknown>>) || {};
+        const normCells: Record<
+          string,
+          {
+            polarity: "supports" | "refutes" | "mixed" | "gap";
+            summary: string;
+            evidenceIds?: number[];
+            claimIds?: number[];
+          }
+        > = {};
+        for (const [k, cell] of Object.entries(rawCells)) {
+          normCells[k] = {
+            polarity:
+              (cell.polarity as "supports" | "refutes" | "mixed" | "gap") || "gap",
+            summary: String(cell.summary || ""),
+            ...(cell.evidenceIds
+              ? { evidenceIds: normalizeIdList(cell.evidenceIds, "E") }
+              : {}),
+            ...(cell.claimIds
+              ? { claimIds: normalizeIdList(cell.claimIds, "C") }
+              : {}),
+          };
+        }
+        return {
+          label: String(r.label || ""),
+          ...(r.subtitle ? { subtitle: String(r.subtitle) } : {}),
+          cells: normCells,
+        };
+      }),
+    };
+  }
+  if (kind === "brief") {
+    const sections = Array.isArray(s.sections)
+      ? s.sections.map((sec: Record<string, unknown>) => ({
+          heading: String(sec.heading || ""),
+          body: String(sec.body || ""),
+          ...(sec.evidenceIds
+            ? { evidenceIds: normalizeIdList(sec.evidenceIds, "E") }
+            : {}),
+          ...(sec.claimIds
+            ? { claimIds: normalizeIdList(sec.claimIds, "C") }
+            : {}),
+        }))
+      : [];
+    const gaps = Array.isArray(s.gaps)
+      ? s.gaps.map((g: Record<string, unknown>) => {
+          const evIdx = parseIndex(g.evidenceId, "E");
+          return {
+            title: String(g.title || ""),
+            detail: String(g.detail || ""),
+            ...(evIdx !== null ? { evidenceId: evIdx } : {}),
+          };
+        })
+      : undefined;
+    return { sections, ...(gaps ? { gaps } : {}) };
+  }
+  // chart
+  const data = Array.isArray(s.data)
+    ? s.data.map((d: Record<string, unknown>) => {
+        const evIdx = parseIndex(d.evidenceId, "E");
+        const clIdx = parseIndex(d.claimId, "C");
+        return {
+          label: String(d.label || ""),
+          value: Number(d.value || 0),
+          ...(d.group ? { group: String(d.group) } : {}),
+          ...(evIdx !== null ? { evidenceId: evIdx } : {}),
+          ...(clIdx !== null ? { claimId: clIdx } : {}),
+        };
+      })
+    : undefined;
+  return {
+    chartType: (s.chartType as "bar" | "image") || (s.imageDataUrl ? "image" : "bar"),
+    ...(s.xLabel ? { xLabel: String(s.xLabel) } : {}),
+    ...(s.yLabel ? { yLabel: String(s.yLabel) } : {}),
+    ...(s.evidenceIds ? { evidenceIds: normalizeIdList(s.evidenceIds, "E") } : {}),
+    ...(s.claimIds ? { claimIds: normalizeIdList(s.claimIds, "C") } : {}),
+    ...(data ? { data } : {}),
+    ...(s.imageDataUrl ? { imageDataUrl: String(s.imageDataUrl) } : {}),
+  };
+}
+
+export interface CharmDecMcpDeps {
+  store: SqliteLedgerStore;
+  mcp: MCPManager;
+  bus: WorkspaceEventBus;
+}
+
+export const CHARMDEC_MCP_TOOL_LIST = [
+  {
+    name: "charmdec_list_workspaces",
+    description:
+      "List all CharmDec investigation workspaces with evidence/claim counts and count of open user notes/disputes.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "charmdec_create_workspace",
+    description: "Create a new CharmDec investigation workspace.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string" },
+        repairMode: { type: "string", enum: ["assisted", "strict"] },
+      },
+      required: ["name"],
+    },
+  },
+  {
+    name: "charmdec_get_workspace",
+    description:
+      "Inspect the full programmatic state of a workspace: Dafny-verified ledger summary, evidence inventory (including failed/empty gaps), active claims, published Canvas views, and open user annotations/disputes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspaceId: {
+          type: "string",
+          description: "Workspace ID (omit to inspect the most recently updated workspace)",
+        },
+        includeSuperseded: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "charmdec_list_tools",
+    description:
+      "List connected biomedical/scientific MCP servers and tools with their declared epistemic toolClass (`observation`, `literature`, `compute`) and `effect`.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        server: { type: "string", description: "Optional server name filter" },
+      },
+    },
+  },
+  {
+    name: "charmdec_call_tool",
+    description:
+      "Execute a connected biomedical MCP tool and record the result directly in the workspace's verified Ledger as E1, E2, ... (with automatic error/empty detection and live UI broadcast).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspaceId: { type: "string" },
+        toolName: {
+          type: "string",
+          description: "Qualified tool name like 'medik__get-everything' or 'pubmed__search'",
+        },
+        args: { type: "object" },
+        derivedFrom: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional upstream evidence labels like ['E1']",
+        },
+      },
+      required: ["workspaceId", "toolName"],
+    },
+  },
+  {
+    name: "charmdec_inspect_evidence",
+    description:
+      "Inspect a stored evidence record (E1, E2, ...) by exact JSONPath or character slice, including derivation code and retract impact preview.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspaceId: { type: "string" },
+        evidenceId: { type: "string", description: "e.g. 'E1' or 0" },
+        jsonpath: { type: "string", description: "Optional JSONPath like '$.results[0]'" },
+        offset: { type: "number" },
+        limit: { type: "number" },
+      },
+      required: ["workspaceId", "evidenceId"],
+    },
+  },
+  {
+    name: "charmdec_run_script",
+    description:
+      "Run a sandboxed TypeScript Epistemic Code-Mode script in QuickJS-WASM (`export async function run(ctx, params)`) with ctx.observe, ctx.declare, ctx.derive, ctx.derivePython, and ctx.claim. Updates the live UI automatically.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspaceId: { type: "string" },
+        sourceTs: { type: "string" },
+        params: { type: "object" },
+        saveAs: {
+          type: "object",
+          properties: {
+            name: { type: "string" },
+            description: { type: "string" },
+          },
+        },
+      },
+      required: ["workspaceId", "sourceTs"],
+    },
+  },
+  {
+    name: "charmdec_submit_claims",
+    description:
+      "Submit or supersede structured claims anchored to workspace evidence (E#) and/or prior claims (C#). Mechanically verified by the Dafny-proven ledger core and broadcast live to the UI.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspaceId: { type: "string" },
+        claims: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              localId: { type: "string" },
+              kind: { type: "string", enum: ["observed", "declared", "derived", "marked"] },
+              statement: { type: "string" },
+              evidenceId: { type: "string" },
+              anchor: {
+                type: "object",
+                properties: {
+                  type: { type: "string", enum: ["span", "jsonpath", "whole"] },
+                  quote: { type: "string" },
+                  path: { type: "string" },
+                  expected: { type: "string" },
+                },
+                required: ["type"],
+              },
+              premises: { type: "array", items: { type: "string" } },
+              reasoning: { type: "string" },
+              sourceIds: { type: "array", items: { type: "string" } },
+              supersedes: { type: "string" },
+            },
+            required: ["kind", "statement"],
+          },
+        },
+      },
+      required: ["workspaceId", "claims"],
+    },
+  },
+  {
+    name: "charmdec_publish_view",
+    description:
+      "Publish or update (via `slug`) a rich interactive visual view on the workspace Canvas: `table` (sortable evidence-linked rows), `matrix` (hypotheses × evidence dimensions with supports/refutes/mixed/gap), `brief` (structured synthesis + explicit coverage gaps), or `chart` (grounded bar chart or image). Broadcasts live to the user's browser!",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspaceId: { type: "string" },
+        slug: {
+          type: "string",
+          description: "Optional stable slug (e.g. 'drug-candidates') to update an existing view in place",
+        },
+        kind: { type: "string", enum: ["table", "matrix", "brief", "chart"] },
+        title: { type: "string" },
+        description: { type: "string" },
+        spec: {
+          type: "object",
+          description:
+            "View spec matching `kind`. Evidence/claim refs accept either ['E1','E2']/['C1'] or 0-based indices.",
+        },
+      },
+      required: ["workspaceId", "kind", "title", "spec"],
+    },
+  },
+  {
+    name: "charmdec_retract",
+    description:
+      "Retract an evidence item (`E#`) or claim (`C#`), cascading Rule 5 across the verified ledger and updating the live UI.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspaceId: { type: "string" },
+        evidenceId: { type: "string" },
+        claimId: { type: "string" },
+      },
+      required: ["workspaceId"],
+    },
+  },
+  {
+    name: "charmdec_resolve_annotation",
+    description:
+      "Mark a user's note, question, or dispute annotation as addressed after responding to or acting on it.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspaceId: { type: "string" },
+        annotationId: { type: "string" },
+        resolution: { type: "string" },
+      },
+      required: ["workspaceId", "annotationId"],
+    },
+  },
+] as const;
+
+export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
+  const { store, mcp, bus } = deps;
+
+  const server = new Server(
+    { name: "charmdec", version: "0.1.0" },
+    { capabilities: { tools: {} } }
+  );
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: [...CHARMDEC_MCP_TOOL_LIST],
+  }));
+
+  server.setRequestHandler(CallToolRequestSchema, async request => {
+    const { name, arguments: rawArgs } = request.params;
+    const args = (rawArgs || {}) as Record<string, unknown>;
+
+    const ok = (payload: unknown) => ({
+      content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+    });
+    const fail = (message: string) => ({
+      isError: true,
+      content: [{ type: "text", text: message }],
+    });
+
+    const resolveWorkspaceId = (): string | null => {
+      if (typeof args.workspaceId === "string" && args.workspaceId.trim()) {
+        return args.workspaceId.trim();
+      }
+      const list = store.listWorkspaces();
+      return list.length > 0 ? list[0].id : null;
+    };
+
+    try {
+      switch (name) {
+        case "charmdec_list_workspaces": {
+          const list = store.listWorkspaces().map(ws => {
+            const snap = store.getWorkspaceSnapshot(ws.id);
+            const openAnnotations =
+              snap?.annotations.filter(a => a.status === "open").length ?? 0;
+            return {
+              ...ws,
+              evidenceCount: snap?.evidence.length ?? 0,
+              activeClaimCount: snap?.summary.totalActive ?? 0,
+              viewCount: snap?.views.length ?? 0,
+              openAnnotations,
+            };
+          });
+          return ok({ workspaces: list });
+        }
+
+        case "charmdec_create_workspace": {
+          const ws = store.createWorkspace(String(args.name || "Untitled"), {
+            repairMode: (args.repairMode as RepairMode) || "assisted",
+          });
+          bus.emitChange(ws.id, "workspace_created");
+          return ok({ workspace: ws });
+        }
+
+        case "charmdec_get_workspace": {
+          const wsId = resolveWorkspaceId();
+          if (!wsId) return fail("No workspaces exist yet.");
+          const snap = store.getWorkspaceSnapshot(wsId);
+          if (!snap) return fail(`Workspace not found: ${wsId}`);
+
+          const includeSup = Boolean(args.includeSuperseded);
+          const evidence = snap.evidence.map(e => ({
+            label: e.label,
+            id: e.id,
+            toolName: e.meta.toolName,
+            toolClass: e.toolClass,
+            status: e.status,
+            runtime: e.meta.runtime,
+            derivedFrom: e.derivedFrom.map(d => `E${d + 1}`),
+            contentLength: e.meta.prettyText.length,
+            preview: e.meta.prettyText.slice(0, 240),
+          }));
+          const claims = snap.claims
+            .filter(c => includeSup || c.status !== "superseded")
+            .map(c => ({
+              label: c.label,
+              id: c.id,
+              effectiveKind: c.effectiveKind,
+              claimedKind: c.claimedKind,
+              status: c.status,
+              statement: c.meta.statement,
+              evidence:
+                c.evidenceId.tag === "present" ? `E${c.evidenceId.id + 1}` : null,
+              premises: c.premises.map(p => `C${p + 1}`),
+              anchorVerified: c.anchorVerified,
+              anchorReason: c.meta.witness?.reason,
+              sourceIds: c.meta.sourceIds,
+            }));
+
+          const failedOrEmptyEvidence = evidence.filter(
+            e => e.status === "error" || e.status === "empty" || e.status === "retracted"
+          );
+          const openAnnotations = snap.annotations.filter(a => a.status === "open");
+
+          return ok({
+            workspace: snap.workspace,
+            summary: snap.summary,
+            evidence,
+            failedOrEmptyEvidence,
+            claims,
+            views: snap.views.map(v => ({
+              id: v.id,
+              slug: v.slug,
+              kind: v.kind,
+              title: v.title,
+              updatedAt: v.updatedAt,
+            })),
+            openAnnotations,
+            allAnnotationsCount: snap.annotations.length,
+          });
+        }
+
+        case "charmdec_list_tools": {
+          const filter = typeof args.server === "string" ? args.server.trim() : "";
+          const servers = mcp
+            .getStatus()
+            .filter(s => !filter || s.name === filter);
+          const tools = mcp
+            .getTools()
+            .filter(t => !filter || t.name.startsWith(`${filter}__`))
+            .map(t => ({
+              name: t.name,
+              description: t.description,
+              ...mcp.getToolMetadata(t.name),
+            }));
+          return ok({ servers, tools });
+        }
+
+        case "charmdec_call_tool": {
+          const wsId = resolveWorkspaceId();
+          if (!wsId) return fail("Workspace ID is required.");
+          const toolName = String(args.toolName || "");
+          const toolArgs = (args.args as Record<string, unknown>) || {};
+          const derivedFrom = normalizeIdList(args.derivedFrom, "E") || [];
+
+          const meta = mcp.getToolMetadata(toolName);
+          const res = await mcp.callTool(toolName, toolArgs);
+          const status: EvidenceStatus = res.isError
+            ? "error"
+            : res.isEmpty || isEmptyToolOutput(res.text)
+              ? "empty"
+              : "valid";
+
+          const rec = store.recordEvidence(wsId, {
+            toolClass: meta.toolClass,
+            status,
+            derivedFrom,
+            toolName,
+            args: toolArgs,
+            contentText: res.text,
+            runtime: "mcp",
+            artifacts: res.artifacts,
+          });
+          bus.emitChange(wsId, `evidence_recorded:E${rec.evidenceId + 1}`);
+
+          return ok({
+            evidenceId: rec.evidenceId,
+            label: `E${rec.evidenceId + 1}`,
+            toolName,
+            toolClass: meta.toolClass,
+            status,
+            contentLength: rec.meta.prettyText.length,
+            preview: rec.meta.prettyText.slice(0, 2000),
+          });
+        }
+
+        case "charmdec_inspect_evidence": {
+          const wsId = resolveWorkspaceId();
+          if (!wsId) return fail("Workspace ID is required.");
+          const evIdx = parseIndex(args.evidenceId, "E");
+          if (evIdx === null) return fail(`Invalid evidenceId: ${String(args.evidenceId)}`);
+          const meta = store.getEvidenceMeta(wsId, evIdx);
+          const ledger = store.getLedger(wsId);
+          if (!meta || evIdx >= ledger.evidence.length) {
+            return fail(`Evidence E${evIdx + 1} not found`);
+          }
+          const evRec = ledger.evidence[evIdx];
+
+          let jsonpathValue: unknown = undefined;
+          let jsonpathFound: boolean | undefined = undefined;
+          if (typeof args.jsonpath === "string" && args.jsonpath.trim()) {
+            const segs = parseJsonPath(args.jsonpath);
+            if (!segs) return fail(`Invalid jsonpath: ${args.jsonpath}`);
+            const parsed = JSON.parse(meta.contentText);
+            const resolved = resolveJsonPath(parsed, segs);
+            jsonpathFound = resolved.found;
+            jsonpathValue = resolved.value;
+          }
+
+          const offset = Math.max(0, Number(args.offset || 0));
+          const limit = Math.min(20_000, Math.max(100, Number(args.limit || 4000)));
+          const slice = meta.prettyText.slice(offset, offset + limit);
+
+          return ok({
+            label: `E${evIdx + 1}`,
+            id: evIdx,
+            toolName: meta.toolName,
+            toolClass: evRec.toolClass,
+            status: evRec.status,
+            runtime: meta.runtime,
+            derivedFrom: evRec.derivedFrom.map(d => `E${d + 1}`),
+            contentHash: meta.contentHash,
+            codeText: meta.codeText,
+            retractImpactClaims: previewRetractEvidenceImpact(ledger, evIdx).map(
+              id => `C${id + 1}`
+            ),
+            ...(jsonpathFound !== undefined
+              ? { jsonpathFound, jsonpathValue }
+              : {
+                  offset,
+                  totalLength: meta.prettyText.length,
+                  slice,
+                }),
+          });
+        }
+
+        case "charmdec_run_script": {
+          const wsId = resolveWorkspaceId();
+          if (!wsId) return fail("Workspace ID is required.");
+          const sourceTs = String(args.sourceTs || "");
+          const params = (args.params as Record<string, unknown>) || {};
+          const saveAs = args.saveAs as
+            | { name?: string; description?: string }
+            | undefined;
+
+          const execRes = await executeEpistemicScript(store, mcp, {
+            workspaceId: wsId,
+            sourceTs,
+            params,
+          });
+
+          let scriptId: string | undefined;
+          if (saveAs?.name) {
+            const saved = store.saveScript({
+              workspaceId: wsId,
+              name: saveAs.name,
+              description: saveAs.description || "",
+              params: Object.keys(params).map(k => ({
+                name: k,
+                description: k,
+                defaultValue: String(params[k]),
+              })),
+              sourceTs,
+            });
+            scriptId = saved.id;
+          }
+
+          const run = store.recordScriptRun({
+            workspaceId: wsId,
+            scriptId,
+            sourceTs,
+            params,
+            status: execRes.status,
+            outputJson:
+              execRes.output !== undefined
+                ? JSON.stringify(execRes.output)
+                : undefined,
+            error: execRes.error,
+            evidenceIds: execRes.evidenceIds,
+            claimIds: execRes.claimIds,
+            durationMs: execRes.durationMs,
+          });
+          bus.emitChange(wsId, `script_run:${run.id}`);
+
+          return ok({
+            runId: run.id,
+            status: execRes.status,
+            evidenceCreated: execRes.evidenceIds.map(id => `E${id + 1}`),
+            claimsCreated: execRes.claimIds.map(id => `C${id + 1}`),
+            output: execRes.output,
+            error: execRes.error,
+            durationMs: execRes.durationMs,
+          });
+        }
+
+        case "charmdec_submit_claims": {
+          const wsId = resolveWorkspaceId();
+          if (!wsId) return fail("Workspace ID is required.");
+          const rawClaims = Array.isArray(args.claims)
+            ? (args.claims as Array<Record<string, unknown>>)
+            : [];
+
+          const localMap = new Map<string, number>();
+          const submitted: Array<Record<string, unknown>> = [];
+
+          for (const item of rawClaims) {
+            const evIdx = parseIndex(item.evidenceId, "E");
+            const evOpt: OptId =
+              evIdx !== null ? { tag: "present", id: evIdx } : { tag: "absent" };
+
+            let anchorVerified = false;
+            let witness = undefined;
+            let matchedText = "";
+
+            if (evOpt.tag === "present") {
+              const evMeta = store.getEvidenceMeta(wsId, evOpt.id);
+              if (evMeta) {
+                const anchorSpec = (item.anchor as AnchorSpec) || { type: "whole" };
+                witness = verifyAnchor(
+                  evMeta.contentText,
+                  evMeta.prettyText,
+                  anchorSpec
+                );
+                anchorVerified = witness.verified;
+                matchedText = witness.matchedText || "";
+              }
+            }
+
+            const premises: number[] = [];
+            for (const p of (item.premises as unknown[]) || []) {
+              if (typeof p === "string" && localMap.has(p)) {
+                premises.push(localMap.get(p)!);
+              } else {
+                const idx = parseIndex(p, "C");
+                premises.push(idx !== null ? idx : -1);
+              }
+            }
+
+            const sourceIds = Array.isArray(item.sourceIds)
+              ? item.sourceIds.map(String)
+              : undefined;
+            const locatorOk = hasSourceLocator(
+              sourceIds,
+              matchedText,
+              String(item.statement || "")
+            );
+            const oldIdx = parseIndex(item.supersedes, "C");
+
+            const saved =
+              oldIdx !== null
+                ? store.supersedeClaim(wsId, {
+                    oldClaimId: oldIdx,
+                    claimedKind: item.kind as ClaimKind,
+                    evidenceId: evOpt,
+                    anchorVerified,
+                    hasLocator: locatorOk,
+                    premises,
+                    statement: String(item.statement || ""),
+                    reasoning: item.reasoning ? String(item.reasoning) : undefined,
+                    anchor: item.anchor as AnchorSpec | undefined,
+                    witness,
+                    sourceIds,
+                  })
+                : store.assertClaim(wsId, {
+                    claimedKind: item.kind as ClaimKind,
+                    evidenceId: evOpt,
+                    anchorVerified,
+                    hasLocator: locatorOk,
+                    premises,
+                    statement: String(item.statement || ""),
+                    reasoning: item.reasoning ? String(item.reasoning) : undefined,
+                    anchor: item.anchor as AnchorSpec | undefined,
+                    witness,
+                    sourceIds,
+                  });
+
+            if (typeof item.localId === "string" && item.localId) {
+              localMap.set(item.localId, saved.claimId);
+            }
+            const rec = saved.ledger.claims[saved.claimId];
+            submitted.push({
+              label: `C${saved.claimId + 1}`,
+              claimId: saved.claimId,
+              claimedKind: rec.claimedKind,
+              effectiveKind: rec.effectiveKind,
+              status: rec.status,
+              anchorReason: witness && !witness.verified ? witness.reason : undefined,
+            });
+          }
+
+          bus.emitChange(wsId, "claims_submitted");
+          const summary = summarizeLedger(store.getLedger(wsId).claims);
+          return ok({ claims: submitted, summary });
+        }
+
+        case "charmdec_publish_view": {
+          const wsId = resolveWorkspaceId();
+          if (!wsId) return fail("Workspace ID is required.");
+          const kind = args.kind as CanvasViewKind;
+          const title = String(args.title || "Untitled View");
+          const description = args.description ? String(args.description) : undefined;
+          const slug = args.slug ? String(args.slug) : undefined;
+          const spec = normalizeViewSpec(kind, args.spec);
+
+          const view = store.publishView({
+            workspaceId: wsId,
+            slug,
+            kind,
+            title,
+            description,
+            spec,
+          });
+          bus.emitChange(wsId, `view_published:${view.id}`);
+          return ok({ view });
+        }
+
+        case "charmdec_retract": {
+          const wsId = resolveWorkspaceId();
+          if (!wsId) return fail("Workspace ID is required.");
+          const evIdx = parseIndex(args.evidenceId, "E");
+          const clIdx = parseIndex(args.claimId, "C");
+          if (evIdx === null && clIdx === null) {
+            return fail("Provide either evidenceId (e.g. 'E1') or claimId (e.g. 'C1').");
+          }
+          if (evIdx !== null) store.retractEvidence(wsId, evIdx);
+          if (clIdx !== null) store.retractClaim(wsId, clIdx);
+          bus.emitChange(wsId, "retracted");
+          return ok({ summary: summarizeLedger(store.getLedger(wsId).claims) });
+        }
+
+        case "charmdec_resolve_annotation": {
+          const wsId = resolveWorkspaceId();
+          if (!wsId) return fail("Workspace ID is required.");
+          const ann = store.resolveAnnotation(
+            wsId,
+            String(args.annotationId || ""),
+            args.resolution ? String(args.resolution) : undefined
+          );
+          if (!ann) return fail("Annotation not found.");
+          bus.emitChange(wsId, `annotation_resolved:${ann.id}`);
+          return ok({ annotation: ann });
+        }
+
+        default:
+          return fail(`Unknown CharmDec MCP tool: ${name}`);
+      }
+    } catch (err) {
+      return fail(err instanceof Error ? err.message : String(err));
+    }
+  });
+
+  return server;
+}

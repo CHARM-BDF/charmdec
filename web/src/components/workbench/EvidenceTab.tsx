@@ -7,6 +7,7 @@ import {
   STATUS_BADGE,
   TOOL_CLASS_BADGE,
 } from "../../lib/epistemic-ui.ts";
+import AnnotationBar from "./AnnotationBar.tsx";
 
 export default function EvidenceTab() {
   const snapshot = useWorkspaceStore(s => s.snapshot);
@@ -57,6 +58,9 @@ export default function EvidenceTab() {
     highlightSpan.endOffset > highlightSpan.startOffset;
 
   const impactIds = previewRetractEvidenceImpact(snapshot.ledger, activeEv.id);
+  const evAnnotations = (snapshot.annotations || []).filter(
+    a => a.targetType === "evidence" && a.targetId === String(activeEv.id)
+  );
 
   return (
     <div className="flex flex-col h-full">
@@ -227,6 +231,16 @@ export default function EvidenceTab() {
             )}
           </div>
         )}
+
+        {/* Two-way reviewer annotations on this evidence */}
+        <div className="rounded-lg border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 p-2.5">
+          <AnnotationBar
+            targetType="evidence"
+            targetId={String(activeEv.id)}
+            annotations={evAnnotations}
+            placeholder={`Add a note or dispute about ${activeEv.label} for the agent...`}
+          />
+        </div>
 
         {/* Raw / Pretty payload with exact anchor highlight */}
         <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 overflow-hidden">

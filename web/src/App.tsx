@@ -8,6 +8,7 @@ import { useWorkspaceStore } from "./stores/workspaceStore.ts";
 export default function App() {
   const bootstrap = useWorkspaceStore(s => s.bootstrap);
   const theme = useWorkspaceStore(s => s.settings?.theme ?? "system");
+  const chatDrawerOpen = useWorkspaceStore(s => s.chatDrawerOpen);
 
   useEffect(() => {
     bootstrap();
@@ -29,8 +30,8 @@ export default function App() {
     <div className="h-screen w-screen flex overflow-hidden bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100">
       <Sidebar />
       <main className="flex-1 flex min-w-0 overflow-hidden">
-        <ChatPane />
         <WorkbenchPane />
+        {chatDrawerOpen && <ChatPane />}
       </main>
       <SettingsModal />
     </div>

@@ -18,6 +18,7 @@ import {
   STATUS_BORDER,
   statusLabel,
 } from "../../lib/epistemic-ui.ts";
+import AnnotationBar from "./AnnotationBar.tsx";
 import type { ClaimKind, ClaimStatus, HydratedClaim } from "../../types.ts";
 
 function ClaimStatusIcon({ status }: { status: ClaimStatus }) {
@@ -128,6 +129,9 @@ export default function ClaimsTab() {
               evId !== null
                 ? snapshot.evidence.find(e => e.id === evId)
                 : undefined;
+            const claimAnnotations = (snapshot.annotations || []).filter(
+              a => a.targetType === "claim" && a.targetId === String(claim.id)
+            );
 
             return (
               <div
@@ -301,6 +305,16 @@ export default function ClaimsTab() {
                         </span>
                       ))}
                     </div>
+                  )}
+
+                  {(isSelected || claimAnnotations.length > 0) && (
+                    <AnnotationBar
+                      targetType="claim"
+                      targetId={String(claim.id)}
+                      annotations={claimAnnotations}
+                      compact
+                      placeholder={`Note or dispute ${claim.label} for the agent...`}
+                    />
                   )}
                 </div>
               </div>

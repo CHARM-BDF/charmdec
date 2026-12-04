@@ -21,7 +21,12 @@ import { prepareEvidenceDisplay } from "../anchors/verify.js";
 import type {
   AnchorSpec,
   AnchorWitness,
+  AnnotationStance,
+  AnnotationTargetType,
   ArtifactRecord,
+  CanvasViewKind,
+  CanvasViewRecord,
+  CanvasViewSpec,
   ChatMessageRecord,
   ClaimMeta,
   EvidenceMeta,
@@ -32,6 +37,7 @@ import type {
   ScriptRecord,
   ScriptRunRecord,
   Settings,
+  UserAnnotationRecord,
   Workspace,
   WorkspaceSnapshot,
 } from "../types.js";
@@ -189,6 +195,36 @@ export class SqliteLedgerStore {
         claim_ids_json TEXT NOT NULL,
         duration_ms INTEGER NOT NULL,
         created_at TEXT NOT NULL,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS canvas_views (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        slug TEXT,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT,
+        spec_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_canvas_views_ws_slug
+        ON canvas_views (workspace_id, slug) WHERE slug IS NOT NULL;
+
+      CREATE TABLE IF NOT EXISTS user_annotations (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        target_type TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        stance TEXT NOT NULL,
+        body TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open',
+        resolution TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
         FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
       );
 
@@ -739,6 +775,195 @@ export class SqliteLedgerStore {
   }
 
   // -------------------------------------------------------------------------
+  // Canvas Views & Two-Way User Annotations
+  // -------------------------------------------------------------------------
+
+  publishView(input: {
+    id?: string;
+    workspaceId: string;
+    slug?: string;
+    kind: CanvasViewKind;
+    title: string;
+    description?: string;
+    spec: CanvasViewSpec;
+  }): CanvasViewRecord {
+    const now = new Date().toISOString();
+    let existing: { id: string; created_at: string } | undefined;
+    if (input.slug) {
+      existing = this.db
+        .prepare(
+          `SELECT id, created_at FROM canvas_views WHERE workspace_id = ? AND slug = ?`
+        )
+        .get(input.workspaceId, input.slug) as
+        | { id: string; created_at: string }
+        | undefined;
+    } else if (input.id) {
+      existing = this.db
+        .prepare(`SELECT id, created_at FROM canvas_views WHERE id = ?`)
+        .get(input.id) as { id: string; created_at: string } | undefined;
+    }
+
+    const id = existing?.id || input.id || crypto.randomUUID();
+    const createdAt = existing?.created_at || now;
+
+    this.db
+      .prepare(
+        `INSERT INTO canvas_views (id, workspace_id, slug, kind, title, description, spec_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           slug = excluded.slug,
+           kind = excluded.kind,
+           title = excluded.title,
+           description = excluded.description,
+           spec_json = excluded.spec_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        id,
+        input.workspaceId,
+        input.slug ?? null,
+        input.kind,
+        input.title,
+        input.description ?? null,
+        JSON.stringify(input.spec),
+        createdAt,
+        now
+      );
+
+    this.touchWorkspace(input.workspaceId);
+    return {
+      id,
+      workspaceId: input.workspaceId,
+      ...(input.slug ? { slug: input.slug } : {}),
+      kind: input.kind,
+      title: input.title,
+      ...(input.description ? { description: input.description } : {}),
+      spec: input.spec,
+      createdAt,
+      updatedAt: now,
+    };
+  }
+
+  getViews(workspaceId: string): CanvasViewRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM canvas_views WHERE workspace_id = ? ORDER BY updated_at DESC, rowid DESC`
+      )
+      .all(workspaceId) as Array<Record<string, unknown>>;
+    return rows.map(r => ({
+      id: String(r.id),
+      workspaceId: String(r.workspace_id),
+      ...(r.slug ? { slug: String(r.slug) } : {}),
+      kind: r.kind as CanvasViewKind,
+      title: String(r.title),
+      ...(r.description ? { description: String(r.description) } : {}),
+      spec: JSON.parse(String(r.spec_json)) as CanvasViewSpec,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }));
+  }
+
+  deleteView(workspaceId: string, viewId: string): void {
+    this.db
+      .prepare(`DELETE FROM canvas_views WHERE workspace_id = ? AND id = ?`)
+      .run(workspaceId, viewId);
+    this.touchWorkspace(workspaceId);
+  }
+
+  addAnnotation(input: {
+    workspaceId: string;
+    targetType: AnnotationTargetType;
+    targetId: string;
+    stance: AnnotationStance;
+    body: string;
+  }): UserAnnotationRecord {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO user_annotations (id, workspace_id, target_type, target_id, stance, body, status, resolution, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'open', NULL, ?, ?)`
+      )
+      .run(
+        id,
+        input.workspaceId,
+        input.targetType,
+        input.targetId,
+        input.stance,
+        input.body,
+        now,
+        now
+      );
+    this.touchWorkspace(input.workspaceId);
+    return {
+      id,
+      workspaceId: input.workspaceId,
+      targetType: input.targetType,
+      targetId: input.targetId,
+      stance: input.stance,
+      body: input.body,
+      status: "open",
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  resolveAnnotation(
+    workspaceId: string,
+    annotationId: string,
+    resolution?: string
+  ): UserAnnotationRecord | null {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE user_annotations SET status = 'addressed', resolution = ?, updated_at = ?
+         WHERE workspace_id = ? AND id = ?`
+      )
+      .run(resolution ?? null, now, workspaceId, annotationId);
+    const r = this.db
+      .prepare(
+        `SELECT * FROM user_annotations WHERE workspace_id = ? AND id = ?`
+      )
+      .get(workspaceId, annotationId) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    this.touchWorkspace(workspaceId);
+    return this.mapAnnotationRow(r);
+  }
+
+  deleteAnnotation(workspaceId: string, annotationId: string): void {
+    this.db
+      .prepare(
+        `DELETE FROM user_annotations WHERE workspace_id = ? AND id = ?`
+      )
+      .run(workspaceId, annotationId);
+    this.touchWorkspace(workspaceId);
+  }
+
+  getAnnotations(workspaceId: string): UserAnnotationRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM user_annotations WHERE workspace_id = ? ORDER BY created_at DESC, rowid DESC`
+      )
+      .all(workspaceId) as Array<Record<string, unknown>>;
+    return rows.map(r => this.mapAnnotationRow(r));
+  }
+
+  private mapAnnotationRow(r: Record<string, unknown>): UserAnnotationRecord {
+    return {
+      id: String(r.id),
+      workspaceId: String(r.workspace_id),
+      targetType: r.target_type as AnnotationTargetType,
+      targetId: String(r.target_id),
+      stance: r.stance as AnnotationStance,
+      body: String(r.body),
+      status: r.status as "open" | "addressed",
+      ...(r.resolution ? { resolution: String(r.resolution) } : {}),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  // -------------------------------------------------------------------------
   // Hydrated Workspace Snapshot (for UI + API)
   // -------------------------------------------------------------------------
 
@@ -785,6 +1010,8 @@ export class SqliteLedgerStore {
       messages: this.getMessages(workspaceId),
       scripts: this.getScripts(workspaceId),
       scriptRuns: this.getScriptRuns(workspaceId),
+      views: this.getViews(workspaceId),
+      annotations: this.getAnnotations(workspaceId),
     };
   }
 

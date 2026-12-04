@@ -144,6 +144,99 @@ export interface ScriptRunRecord {
   createdAt: string;
 }
 
+export type CanvasViewKind = "table" | "matrix" | "brief" | "chart";
+
+export interface TableViewSpec {
+  columns: Array<{ key: string; label: string; numeric?: boolean }>;
+  rows: Array<{
+    id?: string;
+    cells: Record<string, string | number | boolean | null>;
+    evidenceIds?: number[];
+    claimIds?: number[];
+    note?: string;
+  }>;
+}
+
+export interface MatrixCellSpec {
+  polarity: "supports" | "refutes" | "mixed" | "gap";
+  summary: string;
+  evidenceIds?: number[];
+  claimIds?: number[];
+}
+
+export interface MatrixViewSpec {
+  columns: string[];
+  rows: Array<{
+    label: string;
+    subtitle?: string;
+    cells: Record<string, MatrixCellSpec>;
+  }>;
+}
+
+export interface BriefViewSpec {
+  sections: Array<{
+    heading: string;
+    body: string;
+    claimIds?: number[];
+    evidenceIds?: number[];
+  }>;
+  gaps?: Array<{
+    title: string;
+    detail: string;
+    evidenceId?: number;
+  }>;
+}
+
+export interface ChartViewSpec {
+  chartType: "bar" | "image";
+  xLabel?: string;
+  yLabel?: string;
+  evidenceIds?: number[];
+  claimIds?: number[];
+  data?: Array<{
+    label: string;
+    value: number;
+    group?: string;
+    evidenceId?: number;
+    claimId?: number;
+  }>;
+  imageDataUrl?: string;
+}
+
+export type CanvasViewSpec =
+  | TableViewSpec
+  | MatrixViewSpec
+  | BriefViewSpec
+  | ChartViewSpec;
+
+export interface CanvasViewRecord {
+  id: string;
+  workspaceId: string;
+  slug?: string;
+  kind: CanvasViewKind;
+  title: string;
+  description?: string;
+  spec: CanvasViewSpec;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AnnotationTargetType = "evidence" | "claim" | "view" | "workspace";
+export type AnnotationStance = "approved" | "disputed" | "note";
+
+export interface UserAnnotationRecord {
+  id: string;
+  workspaceId: string;
+  targetType: AnnotationTargetType;
+  targetId: string;
+  stance: AnnotationStance;
+  body: string;
+  status: "open" | "addressed";
+  resolution?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface WorkspaceSnapshot {
   workspace: Workspace;
   ledger: Ledger;
@@ -153,6 +246,8 @@ export interface WorkspaceSnapshot {
   messages: ChatMessageRecord[];
   scripts: ScriptRecord[];
   scriptRuns: ScriptRunRecord[];
+  views: CanvasViewRecord[];
+  annotations: UserAnnotationRecord[];
 }
 
 export type ProviderName =
@@ -192,4 +287,4 @@ export interface McpServerStatus {
   error?: string;
 }
 
-export type WorkbenchTab = "claims" | "dag" | "evidence" | "scripts";
+export type WorkbenchTab = "canvas" | "claims" | "dag" | "evidence" | "scripts";

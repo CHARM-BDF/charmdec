@@ -9,6 +9,8 @@ import {
 } from "../lib/api.ts";
 import { parseSSE } from "../lib/sse.ts";
 import type {
+  AnnotationStance,
+  AnnotationTargetType,
   McpServerStatus,
   MessageToolCallRecord,
   ProviderName,
@@ -20,10 +22,18 @@ import type {
   WorkspaceSnapshot,
 } from "../types.ts";
 
+let activeEventSource: EventSource | null = null;
+let globalEventSource: EventSource | null = null;
+
 interface AppState {
   workspaces: Workspace[];
   activeWorkspaceId: string | null;
   snapshot: WorkspaceSnapshot | null;
+
+  // Live MCP/SSE connection & collapsible chat drawer
+  liveConnected: boolean;
+  lastLiveEvent: string | null;
+  chatDrawerOpen: boolean;
 
   // Streaming state
   isStreaming: boolean;
@@ -51,15 +61,25 @@ interface AppState {
   bootstrap: () => Promise<void>;
   loadWorkspaces: () => Promise<void>;
   selectWorkspace: (id: string) => Promise<void>;
+  refreshActiveSnapshot: () => Promise<void>;
   createWorkspace: (name?: string, repairMode?: RepairMode) => Promise<void>;
   deleteWorkspace: (id: string) => Promise<void>;
   setRepairMode: (mode: RepairMode) => Promise<void>;
+  setChatDrawerOpen: (open: boolean) => void;
 
   sendMessage: (content: string) => Promise<void>;
   stopStreaming: () => void;
 
   retractEvidence: (evidenceId: number) => Promise<void>;
   retractClaim: (claimId: number) => Promise<void>;
+  addAnnotation: (opts: {
+    targetType: AnnotationTargetType;
+    targetId: string;
+    stance: AnnotationStance;
+    body: string;
+  }) => Promise<void>;
+  deleteAnnotation: (annotationId: string) => Promise<void>;
+  deleteView: (viewId: string) => Promise<void>;
   runScript: (opts: {
     scriptId?: string;
     sourceTs?: string;
@@ -94,13 +114,17 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
   activeWorkspaceId: null,
   snapshot: null,
 
+  liveConnected: false,
+  lastLiveEvent: null,
+  chatDrawerOpen: false,
+
   isStreaming: false,
   streamingText: "",
   streamingTools: [],
   abortController: null,
   error: null,
 
-  workbenchTab: "claims",
+  workbenchTab: "canvas",
   selectedClaimId: null,
   selectedEvidenceId: null,
   highlightSpan: null,
@@ -140,6 +164,29 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
       } else {
         await get().createWorkspace("New Investigation");
       }
+
+      // Subscribe to global workspace updates (e.g. MCP agent creating a new workspace)
+      if (globalEventSource) globalEventSource.close();
+      globalEventSource = new EventSource("/api/events");
+      globalEventSource.addEventListener("connected", () => {
+        set({ liveConnected: true });
+      });
+      globalEventSource.addEventListener("workspace_changed", evt => {
+        try {
+          const data = JSON.parse((evt as MessageEvent).data) as {
+            workspaceId: string;
+            reason: string;
+          };
+          set({ lastLiveEvent: data.reason });
+          get().loadWorkspaces();
+          if (data.reason === "workspace_created") {
+            get().selectWorkspace(data.workspaceId);
+          }
+        } catch {}
+      });
+      globalEventSource.onerror = () => {
+        set({ liveConnected: false });
+      };
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -148,6 +195,13 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
   loadWorkspaces: async () => {
     const workspaces = await apiGet<Workspace[]>("/workspaces");
     set({ workspaces });
+  },
+
+  refreshActiveSnapshot: async () => {
+    const id = get().activeWorkspaceId;
+    if (!id) return;
+    const snapshot = await apiGet<WorkspaceSnapshot>(`/workspaces/${id}`);
+    set({ snapshot });
   },
 
   selectWorkspace: async (id: string) => {
@@ -161,6 +215,19 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
       impactHighlightClaimIds: [],
       error: null,
     });
+
+    if (activeEventSource) activeEventSource.close();
+    activeEventSource = new EventSource(`/api/workspaces/${id}/events`);
+    activeEventSource.addEventListener("connected", () => {
+      set({ liveConnected: true });
+    });
+    activeEventSource.addEventListener("snapshot_updated", evt => {
+      try {
+        const data = JSON.parse((evt as MessageEvent).data) as { reason: string };
+        set({ lastLiveEvent: data.reason });
+      } catch {}
+      get().refreshActiveSnapshot();
+    });
   },
 
   createWorkspace: async (name = "New Investigation", repairMode = "assisted") => {
@@ -169,16 +236,31 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
       repairMode,
     });
     const workspaces = await apiGet<Workspace[]>("/workspaces");
-    set({
-      workspaces,
-      activeWorkspaceId: snapshot.workspace.id,
-      snapshot,
-      selectedClaimId: null,
-      selectedEvidenceId: null,
-      highlightSpan: null,
-      impactHighlightClaimIds: [],
-      error: null,
-    });
+    set({ workspaces });
+    await get().selectWorkspace(snapshot.workspace.id);
+  },
+
+  setChatDrawerOpen: (open: boolean) => set({ chatDrawerOpen: open }),
+
+  addAnnotation: async opts => {
+    const id = get().activeWorkspaceId;
+    if (!id) return;
+    await apiPost(`/workspaces/${id}/annotations`, opts);
+    await get().refreshActiveSnapshot();
+  },
+
+  deleteAnnotation: async (annotationId: string) => {
+    const id = get().activeWorkspaceId;
+    if (!id) return;
+    await apiDelete(`/workspaces/${id}/annotations/${annotationId}`);
+    await get().refreshActiveSnapshot();
+  },
+
+  deleteView: async (viewId: string) => {
+    const id = get().activeWorkspaceId;
+    if (!id) return;
+    await apiDelete(`/workspaces/${id}/views/${viewId}`);
+    await get().refreshActiveSnapshot();
   },
 
   deleteWorkspace: async (id: string) => {

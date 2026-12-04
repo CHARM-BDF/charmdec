@@ -1,5 +1,6 @@
 import express from "express";
 import cors from "cors";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import {
   previewRetractClaimImpact,
   previewRetractEvidenceImpact,
@@ -9,7 +10,17 @@ import type { MCPManager } from "./mcp/manager.js";
 import { LLMService, scrubKeys } from "./llm/index.js";
 import { ChatOrchestrator } from "./chat/orchestrator.js";
 import { executeEpistemicScript } from "./runner/quickjs-runner.js";
-import type { ProviderName, RepairMode, ScriptParamSpec } from "./types.js";
+import { WorkspaceEventBus } from "./events/bus.js";
+import { createCharmDecMcpServer } from "./mcp-server/create-server.js";
+import type {
+  AnnotationStance,
+  AnnotationTargetType,
+  CanvasViewKind,
+  CanvasViewSpec,
+  ProviderName,
+  RepairMode,
+  ScriptParamSpec,
+} from "./types.js";
 
 const DEFAULT_MODELS: Record<ProviderName, string[]> = {
   vertex: [
@@ -62,11 +73,13 @@ const DEFAULT_MODELS: Record<ProviderName, string[]> = {
 export interface AppDeps {
   store: SqliteLedgerStore;
   mcp: MCPManager;
+  bus?: WorkspaceEventBus;
   llmService?: LLMService;
 }
 
 export function createApp(deps: AppDeps): express.Express {
   const { store, mcp } = deps;
+  const bus = deps.bus ?? new WorkspaceEventBus();
   const llmService = deps.llmService ?? new LLMService();
   const orchestrator = new ChatOrchestrator(store, mcp);
 
@@ -75,7 +88,87 @@ export function createApp(deps: AppDeps): express.Express {
   app.use(express.json({ limit: "10mb" }));
 
   app.get("/api/health", (_req, res) => {
-    res.json({ ok: true, name: "charmdec-server" });
+    res.json({ ok: true, name: "charmdec-server", mcpEndpoint: "/mcp" });
+  });
+
+  // -------------------------------------------------------------------------
+  // Streamable HTTP MCP Server (`/mcp`) — connects Antigravity / Claude Code
+  // directly to CharmDec's verified SQLite Ledger, biomedical MCP tools,
+  // QuickJS-WASM runner, and live browser Canvas!
+  // -------------------------------------------------------------------------
+
+  app.post("/mcp", async (req, res) => {
+    try {
+      const mcpServer = createCharmDecMcpServer({ store, mcp, bus });
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+        enableJsonResponse: true,
+      });
+      res.on("close", () => {
+        transport.close().catch(() => {});
+        mcpServer.close().catch(() => {});
+      });
+      await mcpServer.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(500).json({
+          jsonrpc: "2.0",
+          error: {
+            code: -32603,
+            message: err instanceof Error ? err.message : String(err),
+          },
+          id: null,
+        });
+      }
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Live SSE Event Streams (Server -> Browser real-time sync)
+  // -------------------------------------------------------------------------
+
+  app.get("/api/events", (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders();
+
+    res.write(`event: connected\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+    const unsub = bus.subscribeGlobal(ev => {
+      res.write(`event: workspace_changed\ndata: ${JSON.stringify(ev)}\n\n`);
+    });
+    const ping = setInterval(() => {
+      res.write(`: ping\n\n`);
+    }, 20_000);
+
+    req.on("close", () => {
+      clearInterval(ping);
+      unsub();
+    });
+  });
+
+  app.get("/api/workspaces/:id/events", (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders();
+
+    const wsId = req.params.id;
+    res.write(`event: connected\ndata: ${JSON.stringify({ workspaceId: wsId })}\n\n`);
+    const unsub = bus.subscribeWorkspace(wsId, ev => {
+      res.write(`event: snapshot_updated\ndata: ${JSON.stringify(ev)}\n\n`);
+    });
+    const ping = setInterval(() => {
+      res.write(`: ping\n\n`);
+    }, 20_000);
+
+    req.on("close", () => {
+      clearInterval(ping);
+      unsub();
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -92,6 +185,7 @@ export function createApp(deps: AppDeps): express.Express {
       repairMode?: RepairMode;
     };
     const ws = store.createWorkspace(name, { repairMode });
+    bus.emitChange(ws.id, "workspace_created");
     res.status(201).json(store.getWorkspaceSnapshot(ws.id));
   });
 
@@ -155,6 +249,7 @@ export function createApp(deps: AppDeps): express.Express {
     }
     const evId = Number.parseInt(req.params.evidenceId, 10);
     store.retractEvidence(ws.id, evId);
+    bus.emitChange(ws.id, `evidence_retracted:E${evId + 1}`);
     res.json(store.getWorkspaceSnapshot(ws.id));
   });
 
@@ -182,7 +277,97 @@ export function createApp(deps: AppDeps): express.Express {
     }
     const claimId = Number.parseInt(req.params.claimId, 10);
     store.retractClaim(ws.id, claimId);
+    bus.emitChange(ws.id, `claim_retracted:C${claimId + 1}`);
     res.json(store.getWorkspaceSnapshot(ws.id));
+  });
+
+  // -------------------------------------------------------------------------
+  // Canvas Views & Two-Way User Annotations
+  // -------------------------------------------------------------------------
+
+  app.post("/api/workspaces/:id/views", (req, res) => {
+    const ws = store.getWorkspace(req.params.id);
+    if (!ws) {
+      res.status(404).json({ error: "Workspace not found" });
+      return;
+    }
+    const { id, slug, kind, title, description, spec } = req.body as {
+      id?: string;
+      slug?: string;
+      kind: CanvasViewKind;
+      title: string;
+      description?: string;
+      spec: CanvasViewSpec;
+    };
+    if (!kind || !title || !spec) {
+      res.status(400).json({ error: "kind, title, and spec are required" });
+      return;
+    }
+    const view = store.publishView({
+      id,
+      workspaceId: ws.id,
+      slug,
+      kind,
+      title,
+      description,
+      spec,
+    });
+    bus.emitChange(ws.id, `view_published:${view.id}`);
+    res.status(201).json(view);
+  });
+
+  app.delete("/api/workspaces/:id/views/:viewId", (req, res) => {
+    store.deleteView(req.params.id, req.params.viewId);
+    bus.emitChange(req.params.id, `view_deleted:${req.params.viewId}`);
+    res.status(204).end();
+  });
+
+  app.post("/api/workspaces/:id/annotations", (req, res) => {
+    const ws = store.getWorkspace(req.params.id);
+    if (!ws) {
+      res.status(404).json({ error: "Workspace not found" });
+      return;
+    }
+    const { targetType, targetId, stance = "note", body } = req.body as {
+      targetType: AnnotationTargetType;
+      targetId: string;
+      stance?: AnnotationStance;
+      body: string;
+    };
+    if (!targetType || targetId === undefined || !body?.trim()) {
+      res.status(400).json({ error: "targetType, targetId, and body are required" });
+      return;
+    }
+    const ann = store.addAnnotation({
+      workspaceId: ws.id,
+      targetType,
+      targetId: String(targetId),
+      stance,
+      body: body.trim(),
+    });
+    bus.emitChange(ws.id, `annotation_added:${ann.id}`);
+    res.status(201).json(ann);
+  });
+
+  app.patch("/api/workspaces/:id/annotations/:annotationId", (req, res) => {
+    const { resolution } = req.body as { resolution?: string };
+    const updated = store.resolveAnnotation(
+      req.params.id,
+      req.params.annotationId,
+      resolution
+    );
+    if (!updated) {
+      res.status(404).json({ error: "Annotation not found" });
+      return;
+    }
+    bus.emitChange(req.params.id, `annotation_resolved:${updated.id}`);
+    res.json(updated);
+  });
+
+  app.delete("/api/workspaces/:id/annotations/:annotationId", (req, res) => {
+    store.deleteAnnotation(req.params.id, req.params.annotationId);
+    bus.emitChange(req.params.id, `annotation_deleted:${req.params.annotationId}`);
+    res.status(204).end();
   });
 
   // -------------------------------------------------------------------------
@@ -259,6 +444,7 @@ export function createApp(deps: AppDeps): express.Express {
       durationMs: execRes.durationMs,
     });
 
+    bus.emitChange(ws.id, `script_run:${run.id}`);
     res.json({
       run,
       snapshot: store.getWorkspaceSnapshot(ws.id),
