@@ -3,13 +3,13 @@ import { X } from "lucide-react";
 import { useWorkspaceStore } from "../stores/workspaceStore.ts";
 import type { ProviderName } from "../types.ts";
 
-const PROVIDERS: ProviderName[] = [
-  "anthropic",
-  "bedrock",
-  "openai",
-  "gemini",
-  "vertex",
-  "ollama",
+const PROVIDERS: Array<{ id: ProviderName; label: string }> = [
+  { id: "vertex", label: "Google Vertex AI (ADC)" },
+  { id: "anthropic", label: "Anthropic" },
+  { id: "bedrock", label: "AWS Bedrock" },
+  { id: "openai", label: "OpenAI" },
+  { id: "gemini", label: "Google Gemini (API Key)" },
+  { id: "ollama", label: "Ollama (Local)" },
 ];
 
 export default function SettingsModal() {
@@ -19,10 +19,12 @@ export default function SettingsModal() {
   const models = useWorkspaceStore(s => s.models);
   const saveSettings = useWorkspaceStore(s => s.saveSettings);
 
-  const [provider, setProvider] = useState<ProviderName>("anthropic");
-  const [model, setModel] = useState("claude-sonnet-5-5");
+  const [provider, setProvider] = useState<ProviderName>("vertex");
+  const [model, setModel] = useState("gemini-4-neon");
   const [theme, setTheme] = useState<"light" | "dark" | "system">("system");
   const [apiKey, setApiKey] = useState("");
+  const [gcpProject, setGcpProject] = useState("");
+  const [gcpLocation, setGcpLocation] = useState("global");
 
   useEffect(() => {
     if (settings) {
@@ -30,6 +32,14 @@ export default function SettingsModal() {
       setModel(settings.model);
       setTheme(settings.theme);
       setApiKey(settings.apiKeys?.[settings.provider] || "");
+      setGcpProject(
+        settings.googleCloudProject || settings.envStatus?.googleCloudProject || ""
+      );
+      setGcpLocation(
+        settings.googleCloudLocation ||
+          settings.envStatus?.googleCloudLocation ||
+          "global"
+      );
     }
   }, [settings, open]);
 
@@ -47,6 +57,8 @@ export default function SettingsModal() {
       model,
       theme,
       apiKeys: nextKeys,
+      googleCloudProject: gcpProject.trim() || undefined,
+      googleCloudLocation: gcpLocation.trim() || "global",
     });
     setOpen(false);
   };
@@ -78,8 +90,8 @@ export default function SettingsModal() {
               className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2.5 py-1.5"
             >
               {PROVIDERS.map(p => (
-                <option key={p} value={p}>
-                  {p}
+                <option key={p.id} value={p.id}>
+                  {p.label}
                 </option>
               ))}
             </select>
@@ -87,18 +99,60 @@ export default function SettingsModal() {
 
           <div>
             <label className="block font-medium text-zinc-500 mb-1">Model</label>
+            <select
+              value={providerModels.includes(model) ? model : "__custom__"}
+              onChange={e => {
+                if (e.target.value !== "__custom__") setModel(e.target.value);
+              }}
+              className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2.5 py-1.5 font-mono mb-1.5"
+            >
+              {providerModels.map(m => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+              {!providerModels.includes(model) && (
+                <option value="__custom__">Custom: {model}</option>
+              )}
+            </select>
             <input
-              list="charmdec-models"
               value={model}
               onChange={e => setModel(e.target.value)}
-              className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2.5 py-1.5 font-mono"
+              placeholder="Or type any model ID"
+              className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 px-2.5 py-1 font-mono text-[11px]"
             />
-            <datalist id="charmdec-models">
-              {providerModels.map(m => (
-                <option key={m} value={m} />
-              ))}
-            </datalist>
           </div>
+
+          {provider === "vertex" && (
+            <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50/50 dark:bg-emerald-950/20 p-2.5 space-y-2">
+              <div className="text-[11px] text-emerald-800 dark:text-emerald-300">
+                Uses Google Cloud ADC (no API key needed — run{" "}
+                <code className="font-mono">gcloud auth application-default login</code>).
+              </div>
+              <div>
+                <label className="block font-medium text-zinc-500 mb-1">
+                  GOOGLE_CLOUD_PROJECT
+                </label>
+                <input
+                  value={gcpProject}
+                  onChange={e => setGcpProject(e.target.value)}
+                  placeholder="your-gcp-project"
+                  className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2.5 py-1.5 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-zinc-500 mb-1">
+                  GOOGLE_CLOUD_LOCATION
+                </label>
+                <input
+                  value={gcpLocation}
+                  onChange={e => setGcpLocation(e.target.value)}
+                  placeholder="global"
+                  className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2.5 py-1.5 font-mono"
+                />
+              </div>
+            </div>
+          )}
 
           {(provider === "anthropic" || provider === "openai" || provider === "gemini") && (
             <div>

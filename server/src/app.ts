@@ -12,11 +12,50 @@ import { executeEpistemicScript } from "./runner/quickjs-runner.js";
 import type { ProviderName, RepairMode, ScriptParamSpec } from "./types.js";
 
 const DEFAULT_MODELS: Record<ProviderName, string[]> = {
-  anthropic: ["claude-sonnet-5-5", "claude-opus-4-6", "claude-haiku-4-5"],
-  bedrock: ["global.anthropic.claude-sonnet-5-5"],
-  openai: ["gpt-5.4-mini", "gpt-5.4", "o3-mini"],
-  gemini: ["gemini-2.5-flash", "gemini-2.5-pro"],
-  vertex: ["gemini-3.8-flash", "claude-sonnet-5-5"],
+  vertex: [
+    "gemini-4-carbon",
+    "gemini-4-neon",
+    "gemini-4-argon",
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+    "claude-fable-5-2",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+    "claude-opus-4-8",
+    "claude-sonnet-4-6",
+    "claude-haiku-4-5",
+    "openai/gpt-oss-120b-maas",
+    "openai/gpt-oss-20b-maas",
+  ],
+  anthropic: [
+    "claude-fable-5-2",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+    "claude-opus-4-8",
+    "claude-sonnet-4-6",
+    "claude-haiku-4-5",
+  ],
+  bedrock: [
+    "global.anthropic.claude-fable-5-2",
+    "global.anthropic.claude-opus-5-5",
+    "global.anthropic.claude-sonnet-5-5",
+    "global.anthropic.claude-haiku-5-5",
+    "global.anthropic.claude-opus-4-8",
+    "global.anthropic.claude-sonnet-4-6",
+  ],
+  openai: ["gpt-5.5", "gpt-5.5-pro", "gpt-5.4-mini", "gpt-5.4-nano", "gpt-4.1"],
+  gemini: [
+    "gemini-4-carbon",
+    "gemini-4-neon",
+    "gemini-4-argon",
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+  ],
   ollama: ["llama3.2", "qwen2.5-coder"],
 };
 
@@ -264,7 +303,11 @@ export function createApp(deps: AppDeps): express.Express {
     res.flushHeaders();
 
     try {
-      const llmProvider = llmService.createProvider(activeProvider, effectiveKey);
+      const llmProvider = llmService.createProvider(activeProvider, {
+        apiKey: effectiveKey,
+        googleCloudProject: settings.googleCloudProject,
+        googleCloudLocation: settings.googleCloudLocation,
+      });
       const mcpTools = mcp.getTools(
         blockedServers ?? settings.blockedServers,
         blockedTools ?? settings.blockedTools
@@ -308,13 +351,35 @@ export function createApp(deps: AppDeps): express.Express {
   });
 
   app.get("/api/settings", (_req, res) => {
-    res.json(store.loadSettings());
+    const settings = store.loadSettings();
+    res.json({
+      ...settings,
+      envStatus: {
+        googleCloudProject: process.env.GOOGLE_CLOUD_PROJECT || "",
+        googleCloudLocation: process.env.GOOGLE_CLOUD_LOCATION || "global",
+        awsRegion: process.env.AWS_REGION || "",
+        hasAnthropicKey: Boolean(process.env.ANTHROPIC_API_KEY),
+        hasOpenaiKey: Boolean(process.env.OPENAI_API_KEY),
+        hasGeminiKey: Boolean(process.env.GOOGLE_API_KEY),
+      },
+    });
   });
 
   app.put("/api/settings", (req, res) => {
-    const merged = { ...store.loadSettings(), ...req.body };
+    const { envStatus: _ignored, ...incoming } = req.body || {};
+    const merged = { ...store.loadSettings(), ...incoming };
     store.saveSettings(merged);
-    res.json(merged);
+    res.json({
+      ...merged,
+      envStatus: {
+        googleCloudProject: process.env.GOOGLE_CLOUD_PROJECT || "",
+        googleCloudLocation: process.env.GOOGLE_CLOUD_LOCATION || "global",
+        awsRegion: process.env.AWS_REGION || "",
+        hasAnthropicKey: Boolean(process.env.ANTHROPIC_API_KEY),
+        hasOpenaiKey: Boolean(process.env.OPENAI_API_KEY),
+        hasGeminiKey: Boolean(process.env.GOOGLE_API_KEY),
+      },
+    });
   });
 
   app.get("/api/models", (_req, res) => {

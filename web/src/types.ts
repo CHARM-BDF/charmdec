@@ -168,9 +168,19 @@ export interface Settings {
   model: string;
   theme: "light" | "dark" | "system";
   apiKeys: Partial<Record<ProviderName, string>>;
+  googleCloudProject?: string;
+  googleCloudLocation?: string;
   blockedServers: string[];
   blockedTools: string[];
   requireScriptApproval: boolean;
+  envStatus?: {
+    googleCloudProject: string;
+    googleCloudLocation: string;
+    awsRegion: string;
+    hasAnthropicKey: boolean;
+    hasOpenaiKey: boolean;
+    hasGeminiKey: boolean;
+  };
 }
 
 export interface McpServerStatus {

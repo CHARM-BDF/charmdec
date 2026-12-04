@@ -129,6 +129,8 @@ export default function ChatPane() {
   const streamingTools = useWorkspaceStore(s => s.streamingTools);
   const error = useWorkspaceStore(s => s.error);
   const settings = useWorkspaceStore(s => s.settings);
+  const models = useWorkspaceStore(s => s.models);
+  const saveSettings = useWorkspaceStore(s => s.saveSettings);
 
   const sendMessage = useWorkspaceStore(s => s.sendMessage);
   const stopStreaming = useWorkspaceStore(s => s.stopStreaming);
@@ -174,14 +176,44 @@ export default function ChatPane() {
   return (
     <section className="flex-1 min-w-[360px] flex flex-col border-r border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950">
       {/* Header bar */}
-      <header className="px-4 py-2.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
-        <div className="min-w-0">
+      <header className="px-4 py-2.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-2 min-w-0">
           <div className="text-sm font-semibold truncate">
             {snapshot?.workspace.name || "Loading..."}
           </div>
-          <div className="text-[11px] text-zinc-400 font-mono truncate">
-            {settings ? `${settings.provider} · ${settings.model}` : ""}
-          </div>
+          {settings && (
+            <div className="flex items-center gap-1 text-[11px]">
+              <select
+                value={settings.provider}
+                onChange={e => {
+                  const nextProv = e.target.value as typeof settings.provider;
+                  const nextModel = (models[nextProv] || [])[0] || settings.model;
+                  saveSettings({ provider: nextProv, model: nextModel });
+                }}
+                className="rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 px-1.5 py-0.5 text-[11px] font-medium"
+                title="Select LLM provider"
+              >
+                <option value="vertex">Vertex AI</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="bedrock">Bedrock</option>
+                <option value="openai">OpenAI</option>
+                <option value="gemini">Gemini</option>
+                <option value="ollama">Ollama</option>
+              </select>
+              <select
+                value={settings.model}
+                onChange={e => saveSettings({ model: e.target.value })}
+                className="rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 px-1.5 py-0.5 text-[11px] font-mono max-w-[180px]"
+                title="Select model"
+              >
+                {(models[settings.provider] || [settings.model]).map(m => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         {/* Assisted vs Strict Audit mode toggle */}

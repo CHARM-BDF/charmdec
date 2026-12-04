@@ -5,9 +5,22 @@ import { GeminiProvider } from "./providers/gemini.js";
 import { OllamaProvider } from "./providers/ollama.js";
 import { VertexProvider } from "./providers/vertex.js";
 
+export interface CreateProviderOptions {
+  apiKey?: string;
+  googleCloudProject?: string;
+  googleCloudLocation?: string;
+}
+
 export class LLMService {
-  createProvider(name: ProviderName, apiKey?: string): LLMProvider {
-    const k = (apiKey || "").trim();
+  createProvider(
+    name: ProviderName,
+    apiKeyOrOpts?: string | CreateProviderOptions
+  ): LLMProvider {
+    const opts: CreateProviderOptions =
+      typeof apiKeyOrOpts === "string"
+        ? { apiKey: apiKeyOrOpts }
+        : apiKeyOrOpts || {};
+    const k = (opts.apiKey || "").trim();
     switch (name) {
       case "anthropic": {
         const key = k || (process.env.ANTHROPIC_API_KEY || "").trim();
@@ -29,11 +42,21 @@ export class LLMService {
         if (!key) throw new Error("Google API key is missing");
         return new GeminiProvider(key);
       }
-      case "vertex":
-        return new VertexProvider({
-          project: process.env.GOOGLE_CLOUD_PROJECT,
-          location: process.env.GOOGLE_CLOUD_LOCATION,
-        });
+      case "vertex": {
+        const project =
+          (opts.googleCloudProject || "").trim() ||
+          (process.env.GOOGLE_CLOUD_PROJECT || "").trim();
+        const location =
+          (opts.googleCloudLocation || "").trim() ||
+          (process.env.GOOGLE_CLOUD_LOCATION || "").trim() ||
+          "global";
+        if (!project) {
+          throw new Error(
+            "Google Cloud project is not set. Set GOOGLE_CLOUD_PROJECT in server/.env or enter it in Settings (with `gcloud auth application-default login`)."
+          );
+        }
+        return new VertexProvider({ project, location });
+      }
       case "ollama":
         return new OllamaProvider(process.env.OLLAMA_HOST);
       default:
