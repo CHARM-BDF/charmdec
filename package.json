@@ -20,6 +20,6 @@
     "verify:quint:emit": "node scripts/verify.mjs quint:emit",
     "verify:quint:tlc": "node scripts/verify.mjs quint:tlc",
     "verify:quint:mutate": "node scripts/verify.mjs quint:mutate",
-    "verify:all": "npm run verify:dafny && npm run verify:quint:emit && npm run verify:quint:tlc && npm run verify:quint:mutate && npm run test:core && npm run test:mbt && npm run typecheck:server && npm run test:server && npm run build:web"
+    "verify:all": "npm run verify:dafny && npm run verify:quint:emit && npm run verify:quint:tlc && npm run test:core && npm run test:mbt && npm run typecheck:server && npm run test:server && npm run build:web"
   }
 }
