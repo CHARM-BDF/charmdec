@@ -65,7 +65,8 @@ export function isErrorToolOutput(text: string): boolean {
     normalized.startsWith("error calling") ||
     normalized.startsWith("execution failed:") ||
     (normalized.length < 600 &&
-      /^status:\s*error\b/i.test(normalized) &&
+      (/^(status|title):\s*error\b/i.test(normalized) ||
+        /\nerror:\s*\S/i.test(normalized)) &&
       /\berror:\s*\S/i.test(normalized))
   ) {
     return true;

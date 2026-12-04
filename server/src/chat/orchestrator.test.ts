@@ -92,6 +92,12 @@ test("registry.json resolves observation, literature, compute, tooluniverse over
 test("MCP error and empty output detection catches ToolUniverse markdown errors and empty envelopes", () => {
   assert.equal(isErrorToolOutput("**Error:** CTD API returned non-JSON response"), true);
   assert.equal(isErrorToolOutput("**Status:** error\n**Error:** Timeout"), true);
+  assert.equal(
+    isErrorToolOutput(
+      "- **Title:** Error\n**Error:** Semantic Scholar API error 429\n**Retryable:** True"
+    ),
+    true
+  );
   assert.equal(isErrorToolOutput('{"error":"upstream 502"}'), true);
   assert.equal(isErrorToolOutput("Error: connection refused"), true);
   assert.equal(isErrorToolOutput("Gene TP53 has error-prone repair pathways."), false);

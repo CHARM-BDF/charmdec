@@ -87,7 +87,8 @@ function normalizeViewSpec(kind: CanvasViewKind, spec: unknown): CanvasViewSpec 
             claimIds?: number[];
           }
         > = {};
-        for (const [k, cell] of Object.entries(rawCells)) {
+        for (const [rawKey, cell] of Object.entries(rawCells)) {
+          const k = rawKey.replace(/^"(.*)"$/, "$1");
           normCells[k] = {
             polarity:
               (cell.polarity as "supports" | "refutes" | "mixed" | "gap") || "gap",
