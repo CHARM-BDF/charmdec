@@ -71,7 +71,7 @@ export function isEmptyToolOutput(text: string): boolean {
   }
   if (
     trimmed.length < 200 &&
-    /^no\s+(?:results|studies|matches|data|records|entries|interactions|papers|trials|variants|genes|drugs)\s+(?:were\s+)?(?:found|returned)\b/i.test(
+    /^(?:empty result\.?|no items\.?|no\s+(?:results|studies|matches|data|records|entries|interactions|papers|trials|variants|genes|drugs)(?:\s+(?:were\s+)?(?:found|returned))?\.?)\b/i.test(
       trimmed
     )
   ) {

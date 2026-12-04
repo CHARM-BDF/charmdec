@@ -47,6 +47,50 @@ function matchGlob(pattern: string, value: string): boolean {
 }
 
 /**
+ * Detect error envelopes formatted as plain text, Markdown (`**Error:** ...`),
+ * or JSON (`{"error": "..."}`) when an MCP server doesn't set `isError: true`.
+ */
+export function isErrorToolOutput(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+
+  // Strip leading Markdown emphasis/heading/blockquote/list markers
+  const normalized = trimmed
+    .replace(/^[\s>*_#`-]+/, "")
+    .replace(/\*\*/g, "")
+    .toLowerCase();
+
+  if (
+    normalized.startsWith("error:") ||
+    normalized.startsWith("error calling") ||
+    normalized.startsWith("execution failed:") ||
+    (normalized.length < 600 &&
+      /^status:\s*error\b/i.test(normalized) &&
+      /\berror:\s*\S/i.test(normalized))
+  ) {
+    return true;
+  }
+
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      if (
+        typeof parsed.error === "string" &&
+        parsed.error.trim().length > 0 &&
+        parsed.results === undefined &&
+        parsed.data === undefined
+      ) {
+        return true;
+      }
+    } catch {
+      // ignore non-JSON
+    }
+  }
+
+  return false;
+}
+
+/**
  * Resolves a tool's epistemic class & effect strictly from declarative
  * `registry.json` metadata — failing closed to `unclassified` for unknown servers.
  */
@@ -292,15 +336,8 @@ export class MCPManager implements ToolExecutor {
         res?.isError === true ||
         (Array.isArray(res?.content) && res.content.some(b => b.isError === true));
 
-      if (!isError) {
-        const lower = text.trimStart().toLowerCase();
-        if (
-          lower.startsWith("error:") ||
-          lower.startsWith("error calling") ||
-          lower.startsWith("execution failed:")
-        ) {
-          isError = true;
-        }
+      if (!isError && isErrorToolOutput(text)) {
+        isError = true;
       }
 
       return {

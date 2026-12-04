@@ -5,9 +5,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { SqliteLedgerStore } from "../store/sqlite-store.js";
 import {
+  isErrorToolOutput,
   resolveToolMetadataFromRegistry,
   type McpRegistry,
 } from "../mcp/manager.js";
+import { isEmptyToolOutput } from "../runner/quickjs-runner.js";
 import { ChatOrchestrator } from "./orchestrator.js";
 import type { LLMProvider, StreamEvent, ToolCall } from "../llm/types.js";
 import type { ToolExecutor } from "../runner/quickjs-runner.js";
@@ -85,6 +87,19 @@ test("registry.json resolves observation, literature, compute, tooluniverse over
     toolClass: "unclassified",
     effect: "read",
   });
+});
+
+test("MCP error and empty output detection catches ToolUniverse markdown errors and empty envelopes", () => {
+  assert.equal(isErrorToolOutput("**Error:** CTD API returned non-JSON response"), true);
+  assert.equal(isErrorToolOutput("**Status:** error\n**Error:** Timeout"), true);
+  assert.equal(isErrorToolOutput('{"error":"upstream 502"}'), true);
+  assert.equal(isErrorToolOutput("Error: connection refused"), true);
+  assert.equal(isErrorToolOutput("Gene TP53 has error-prone repair pathways."), false);
+
+  assert.equal(isEmptyToolOutput("Empty result."), true);
+  assert.equal(isEmptyToolOutput("No items."), true);
+  assert.equal(isEmptyToolOutput("No results returned."), true);
+  assert.equal(isEmptyToolOutput('{"hits":[1]}'), false);
 });
 
 test("ChatOrchestrator persists evidence & claims across turns and supports bounded repair without erasing audit trail", async () => {
