@@ -5,15 +5,20 @@
   "type": "module",
   "description": "Evidence-first, programmable AI research workbench with a LemmaScript-verified epistemic ledger",
   "scripts": {
+    "install:all": "cd server && npm install && cd ../web && npm install",
+    "dev": "npm run dev:server & npm run dev:web",
     "dev:server": "cd server && npm run dev",
+    "dev:web": "cd web && npm run dev",
+    "build:web": "cd web && npm run build",
     "test:core": "tsx --test core/test/ledger.test.ts",
     "test:mbt": "tsx --test specs/mbt.test.ts",
     "test:server": "cd server && npm test",
     "typecheck:server": "cd server && npm run typecheck",
+    "typecheck:web": "cd web && npm run typecheck",
     "verify:dafny": "lsc check --backend=dafny",
     "verify:quint:emit": "tsx ../lemmascript-quint/src/cli.ts check core/src/ledger.ts --out=specs/ledger.contracts.qnt --manifest=specs/contracts.manifest.json",
     "verify:quint:tlc": "tsx ../lemmascript-quint/src/cli.ts verify specs/protocol_exhaustive.qnt --main=protocol_exhaustive --invariant=Safety --verifier=tlc",
     "verify:quint:mutate": "tsx ../lemmascript-quint/src/cli.ts mutate core/src/ledger.ts --spec=specs/protocol.qnt --contracts=specs/ledger.contracts.qnt --invariant=Safety --fn=resolveEffectiveKind,computeLocalStatus,propagateClaimStatus --max-samples=200 --seed=0xc4a1d",
-    "verify:all": "npm run verify:dafny && npm run verify:quint:emit && npm run verify:quint:tlc && npm run test:core && npm run test:mbt && npm run typecheck:server && npm run test:server"
+    "verify:all": "npm run verify:dafny && npm run verify:quint:emit && npm run verify:quint:tlc && npm run test:core && npm run test:mbt && npm run typecheck:server && npm run test:server && npm run build:web"
   }
 }

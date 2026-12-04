@@ -1,0 +1,263 @@
+import { useEffect, useRef } from "react";
+import { Ban, Code2, Hash, Zap } from "lucide-react";
+import { previewRetractEvidenceImpact } from "../../../../core/src/ops.ts";
+import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
+import {
+  EVIDENCE_STATUS_BADGE,
+  STATUS_BADGE,
+  TOOL_CLASS_BADGE,
+} from "../../lib/epistemic-ui.ts";
+
+export default function EvidenceTab() {
+  const snapshot = useWorkspaceStore(s => s.snapshot);
+  const selectedEvidenceId = useWorkspaceStore(s => s.selectedEvidenceId);
+  const highlightSpan = useWorkspaceStore(s => s.highlightSpan);
+  const focusEvidence = useWorkspaceStore(s => s.focusEvidence);
+  const focusClaim = useWorkspaceStore(s => s.focusClaim);
+  const retractEvidence = useWorkspaceStore(s => s.retractEvidence);
+  const setImpactHighlight = useWorkspaceStore(s => s.setImpactHighlight);
+  const setWorkbenchTab = useWorkspaceStore(s => s.setWorkbenchTab);
+
+  const markRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (markRef.current) {
+      markRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [selectedEvidenceId, highlightSpan?.startOffset, highlightSpan?.endOffset]);
+
+  if (!snapshot) return null;
+
+  if (snapshot.evidence.length === 0) {
+    return (
+      <div className="p-8 text-center text-xs text-zinc-400">
+        No evidence recorded yet. MCP tool outputs and{" "}
+        <span className="font-mono">ctx.derive</span> results appear here with
+        exact span highlighting.
+      </div>
+    );
+  }
+
+  const activeEv =
+    snapshot.evidence.find(e => e.id === selectedEvidenceId) ||
+    snapshot.evidence[snapshot.evidence.length - 1];
+
+  const linkedClaims = snapshot.claims.filter(
+    c =>
+      c.status !== "superseded" &&
+      c.evidenceId.tag === "present" &&
+      c.evidenceId.id === activeEv.id
+  );
+
+  const text = activeEv.meta.prettyText || activeEv.meta.contentText || "(empty)";
+  const hasValidSpan =
+    highlightSpan !== null &&
+    highlightSpan.startOffset >= 0 &&
+    highlightSpan.endOffset <= text.length &&
+    highlightSpan.endOffset > highlightSpan.startOffset;
+
+  const impactIds = previewRetractEvidenceImpact(snapshot.ledger, activeEv.id);
+
+  return (
+    <div className="flex flex-col h-full">
+      {/* Horizontal evidence selector strip */}
+      <div className="px-3 py-2 border-b border-zinc-200 dark:border-zinc-800 flex items-center gap-1.5 overflow-x-auto bg-zinc-50/70 dark:bg-zinc-900/40">
+        {snapshot.evidence.map(ev => {
+          const isSelected = ev.id === activeEv.id;
+          const cited = snapshot.claims.some(
+            c =>
+              c.status !== "superseded" &&
+              c.evidenceId.tag === "present" &&
+              c.evidenceId.id === ev.id
+          );
+          return (
+            <button
+              key={ev.id}
+              type="button"
+              onClick={() => focusEvidence(ev.id, null)}
+              className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] flex-shrink-0 border transition-colors ${
+                isSelected
+                  ? "border-emerald-500 bg-emerald-50 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200 font-semibold"
+                  : "border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:border-zinc-400"
+              }`}
+            >
+              <span className="font-mono">{ev.label}</span>
+              <span
+                className={`text-[9px] px-1 rounded uppercase ${TOOL_CLASS_BADGE[ev.toolClass]}`}
+              >
+                {ev.toolClass.slice(0, 3)}
+              </span>
+              {!cited && ev.status === "valid" && (
+                <span
+                  title="Uncited evidence"
+                  className="w-1.5 h-1.5 rounded-full bg-amber-400"
+                />
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Selected Evidence Detail */}
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
+        <div className="flex items-start justify-between gap-2">
+          <div className="space-y-1 min-w-0">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="font-mono text-sm font-bold">{activeEv.label}</span>
+              <span className="font-mono text-xs text-zinc-600 dark:text-zinc-300">
+                {activeEv.meta.toolName}
+              </span>
+              <span
+                className={`text-[9px] px-1.5 py-0.5 rounded uppercase font-semibold ${TOOL_CLASS_BADGE[activeEv.toolClass]}`}
+              >
+                {activeEv.toolClass}
+              </span>
+              <span
+                className={`text-[9px] px-1.5 py-0.5 rounded uppercase font-semibold ${EVIDENCE_STATUS_BADGE[activeEv.status]}`}
+              >
+                {activeEv.status}
+              </span>
+              {activeEv.meta.runtime && (
+                <span className="text-[9px] px-1.5 py-0.5 rounded bg-zinc-200/70 dark:bg-zinc-800 text-zinc-500 font-mono">
+                  {activeEv.meta.runtime}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-3 text-[10px] text-zinc-400 font-mono flex-wrap">
+              <span className="inline-flex items-center gap-1">
+                <Hash size={10} />
+                {activeEv.meta.contentHash.slice(0, 12)}
+              </span>
+              {activeEv.derivedFrom.length > 0 && (
+                <span>
+                  derivedFrom:{" "}
+                  {activeEv.derivedFrom.map(d => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => focusEvidence(d, null)}
+                      className="mr-1 text-teal-600 dark:text-teal-400 hover:underline"
+                    >
+                      E{d + 1}
+                    </button>
+                  ))}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {activeEv.status === "valid" && (
+            <div className="flex items-center gap-1.5 flex-shrink-0">
+              {impactIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setImpactHighlight(impactIds);
+                    setWorkbenchTab("claims");
+                  }}
+                  title="Inspect claims that would break if this evidence is retracted"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-medium bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 hover:bg-amber-100"
+                >
+                  <Zap size={11} />
+                  Breaks {impactIds.length} claim{impactIds.length !== 1 ? "s" : ""}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => retractEvidence(activeEv.id)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-medium bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100"
+              >
+                <Ban size={11} />
+                Retract
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Linked claims */}
+        {linkedClaims.length > 0 && (
+          <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
+            <span className="text-zinc-400">Grounds claims:</span>
+            {linkedClaims.map(c => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => focusClaim(c.id, true)}
+                className={`px-1.5 py-0.5 rounded font-mono font-semibold ${STATUS_BADGE[c.status]}`}
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Derivation source code (for ctx.derive / ctx.derivePython) */}
+        {activeEv.meta.codeText && (
+          <div className="rounded-lg border border-teal-200 dark:border-teal-900 bg-teal-50/40 dark:bg-teal-950/20 p-2.5">
+            <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-teal-700 dark:text-teal-300 mb-1">
+              <Code2 size={11} />
+              Derivation Code ({activeEv.meta.runtime})
+            </div>
+            <pre className="text-[11px] font-mono overflow-x-auto whitespace-pre-wrap text-zinc-800 dark:text-zinc-200">
+              {activeEv.meta.codeText}
+            </pre>
+          </div>
+        )}
+
+        {/* Attached image artifacts (e.g. from derivePython matplotlib) */}
+        {activeEv.meta.artifacts && activeEv.meta.artifacts.length > 0 && (
+          <div className="space-y-2">
+            {activeEv.meta.artifacts.map(art =>
+              art.type === "image" ? (
+                <div
+                  key={art.id}
+                  className="rounded-lg border border-zinc-200 dark:border-zinc-800 p-2 bg-white dark:bg-zinc-900"
+                >
+                  <div className="text-[10px] font-mono text-zinc-500 mb-1">
+                    {art.title}
+                  </div>
+                  <img
+                    src={art.content}
+                    alt={art.title}
+                    className="max-w-full rounded"
+                  />
+                </div>
+              ) : null
+            )}
+          </div>
+        )}
+
+        {/* Raw / Pretty payload with exact anchor highlight */}
+        <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 overflow-hidden">
+          <div className="px-2.5 py-1.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-[10px] text-zinc-500">
+            <span className="font-semibold uppercase tracking-wider">
+              {activeEv.meta.isJson ? "JSON Payload" : "Raw Output"}
+            </span>
+            {hasValidSpan && (
+              <span className="text-emerald-600 dark:text-emerald-400 font-mono">
+                highlighted [{highlightSpan!.startOffset}..{highlightSpan!.endOffset}]
+              </span>
+            )}
+          </div>
+          <pre className="p-3 text-[11px] font-mono leading-relaxed overflow-x-auto whitespace-pre-wrap break-words max-h-[420px] overflow-y-auto text-zinc-800 dark:text-zinc-200">
+            {hasValidSpan ? (
+              <>
+                {text.slice(0, highlightSpan!.startOffset)}
+                <mark
+                  ref={markRef}
+                  className="bg-emerald-300/80 dark:bg-emerald-600/60 text-zinc-950 dark:text-white rounded px-0.5 py-0.5 ring-2 ring-emerald-500"
+                >
+                  {text.slice(highlightSpan!.startOffset, highlightSpan!.endOffset)}
+                </mark>
+                {text.slice(highlightSpan!.endOffset)}
+              </>
+            ) : (
+              text
+            )}
+          </pre>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,38 @@
+import { useEffect } from "react";
+import Sidebar from "./components/Sidebar.tsx";
+import ChatPane from "./components/ChatPane.tsx";
+import WorkbenchPane from "./components/WorkbenchPane.tsx";
+import SettingsModal from "./components/SettingsModal.tsx";
+import { useWorkspaceStore } from "./stores/workspaceStore.ts";
+
+export default function App() {
+  const bootstrap = useWorkspaceStore(s => s.bootstrap);
+  const theme = useWorkspaceStore(s => s.settings?.theme ?? "system");
+
+  useEffect(() => {
+    bootstrap();
+  }, [bootstrap]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === "dark") {
+      root.classList.add("dark");
+    } else if (theme === "light") {
+      root.classList.remove("dark");
+    } else {
+      const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+      root.classList.toggle("dark", prefersDark);
+    }
+  }, [theme]);
+
+  return (
+    <div className="h-screen w-screen flex overflow-hidden bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100">
+      <Sidebar />
+      <main className="flex-1 flex min-w-0 overflow-hidden">
+        <ChatPane />
+        <WorkbenchPane />
+      </main>
+      <SettingsModal />
+    </div>
+  );
+}
