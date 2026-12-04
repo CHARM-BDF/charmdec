@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Play,
   Save,
@@ -10,12 +10,17 @@ import {
   ChevronDown,
   ChevronRight,
   Terminal,
+  Table2,
+  ListChecks,
+  ArrowUpRight,
+  Square,
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 import type {
   HydratedEvidence,
   ScriptRecord,
   ScriptRunRecord,
+  TableViewSpec,
 } from "../../types.ts";
 
 const STARTER_SCRIPT = `export async function run(ctx: any, params: { drug: string; gene: string }) {
@@ -153,11 +158,169 @@ function formatSummaryPairs(
   return pairs;
 }
 
+function slugify(text: string): string {
+  return (
+    text
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48) || "protocol"
+  );
+}
+
+const KNOWN_LABELS: Record<string, string> = {
+  chemblId: "ChEMBL ID",
+  pmidCount: "PubMed Hits",
+  topPmids: "Top PMIDs",
+  nctIds: "NCT IDs",
+  trialsTotal: "Trials",
+  trialsStopped: "Stopped",
+  maxPhase: "Max Phase",
+};
+
+function humanizeKey(key: string): string {
+  if (KNOWN_LABELS[key]) return KNOWN_LABELS[key];
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .replace(/\b\w/g, ch => ch.toUpperCase());
+}
+
+function parseSweepItems(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[\n,;]+/)) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const norm = trimmed.toLowerCase();
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function formatCellValue(v: unknown): string | number | boolean | null {
+  if (v === null || v === undefined) return null;
+  if (typeof v === "number" || typeof v === "boolean") return v;
+  if (typeof v === "string") return v;
+  if (Array.isArray(v)) {
+    if (v.length === 0) return "—";
+    if (v.length <= 3) return v.map(String).join(", ");
+    return `${v.slice(0, 2).map(String).join(", ")} (+${v.length - 2})`;
+  }
+  return JSON.stringify(v);
+}
+
+/**
+ * Deterministically builds a sortable, provenance-backed Notebook `TableViewSpec`
+ * from all successful runs of a saved protocol (deduplicated to latest run per param combo).
+ */
+function buildSweepTableView(
+  script: ScriptRecord,
+  runs: ScriptRunRecord[]
+): { slug: string; title: string; description: string; spec: TableViewSpec } | null {
+  const successful = runs.filter(r => r.status === "success");
+  if (successful.length === 0) return null;
+
+  // Deduplicate by canonical parameter tuple, preserving newest run (runs are newest-first)
+  const deduped: ScriptRunRecord[] = [];
+  const seenParamKeys = new Set<string>();
+  for (const r of successful) {
+    const entries = Object.entries(r.params || {})
+      .map(([k, v]) => [k, String(v).trim().toLowerCase()] as const)
+      .sort(([a], [b]) => a.localeCompare(b));
+    const key = JSON.stringify(entries);
+    if (seenParamKeys.has(key)) continue;
+    seenParamKeys.add(key);
+    deduped.push(r);
+  }
+
+  // Put oldest-to-newest or preserve execution order cleanly
+  const orderedRuns = [...deduped].reverse();
+
+  const paramNames = script.params.map(p => p.name);
+  const parsedByRun = orderedRuns.map(r => safeParseOutput(r.outputJson) || {});
+
+  // Discover output keys (excluding claim & noisy redundant arrays like trialStatuses if trialsTotal exists)
+  const outputKeyOrder: string[] = [];
+  const outputKeySet = new Set<string>();
+  for (const parsed of parsedByRun) {
+    const hasTrialsTotal = "trialsTotal" in parsed;
+    for (const [k, v] of Object.entries(parsed)) {
+      if (k === "claim" || paramNames.includes(k)) continue;
+      if (hasTrialsTotal && k === "trialStatuses") continue;
+      if (v !== null && typeof v === "object" && !Array.isArray(v)) continue;
+      if (!outputKeySet.has(k)) {
+        outputKeySet.add(k);
+        outputKeyOrder.push(k);
+      }
+    }
+  }
+
+  // Only include fixed params that actually vary across rows (or include the first param always)
+  const activeParamCols = paramNames.filter((name, idx) => {
+    if (idx === 0) return true;
+    const vals = new Set(orderedRuns.map(r => String(r.params?.[name] ?? "")));
+    return vals.size > 1;
+  });
+
+  const fixedContext = paramNames
+    .filter(name => !activeParamCols.includes(name))
+    .map(name => {
+      const val = orderedRuns[0]?.params?.[name];
+      return val !== undefined && val !== "" ? `${name}=${String(val)}` : null;
+    })
+    .filter(Boolean)
+    .join(" · ");
+
+  const allKeys = [...activeParamCols, ...outputKeyOrder];
+
+  const rows: TableViewSpec["rows"] = orderedRuns.map((r, idx) => {
+    const parsed = parsedByRun[idx];
+    const cells: Record<string, string | number | boolean | null> = {};
+    for (const k of activeParamCols) {
+      cells[k] = formatCellValue(r.params?.[k] ?? parsed[k] ?? null);
+    }
+    for (const k of outputKeyOrder) {
+      cells[k] = formatCellValue(parsed[k]);
+    }
+    return {
+      id: r.id,
+      cells,
+      evidenceIds: r.evidenceIds,
+      claimIds: r.claimIds,
+    };
+  });
+
+  const columns: TableViewSpec["columns"] = allKeys.map(key => {
+    const nonNull = rows
+      .map(r => r.cells[key])
+      .filter(v => v !== null && v !== undefined);
+    const isNumeric =
+      nonNull.length > 0 && nonNull.every(v => typeof v === "number");
+    return {
+      key,
+      label: humanizeKey(key),
+      numeric: isNumeric,
+    };
+  });
+
+  return {
+    slug: `sweep-${slugify(script.name)}`,
+    title: `${script.name} — Sweep`,
+    description: `Deterministic QuickJS protocol across ${rows.length} candidate${rows.length !== 1 ? "s" : ""}${fixedContext ? ` (${fixedContext})` : ""}. Zero LLM tokens; every row links directly to its hashed evidence and certified claim.`,
+    spec: { columns, rows },
+  };
+}
+
 function ProtocolCard({
   script,
   runs,
   isRunningGlobal,
   onRun,
+  onPublishSweepTable,
+  onOpenNotebook,
   onForkToScratchpad,
   focusEvidence,
   focusClaim,
@@ -169,7 +332,12 @@ function ProtocolCard({
     scriptId: string,
     sourceTs: string,
     params: Record<string, string>
-  ) => Promise<{ ok: boolean; error?: string }>;
+  ) => Promise<{ ok: boolean; error?: string; run?: ScriptRunRecord }>;
+  onPublishSweepTable: (
+    script: ScriptRecord,
+    runs: ScriptRunRecord[]
+  ) => Promise<number>;
+  onOpenNotebook: () => void;
   onForkToScratchpad: (script: ScriptRecord) => void;
   focusEvidence: (id: number, span?: null) => void;
   focusClaim: (id: number, jumpToEvidence?: boolean) => void;
@@ -180,10 +348,24 @@ function ProtocolCard({
     return init;
   });
   const [showCode, setShowCode] = useState(false);
+  const [sweepMode, setSweepMode] = useState(false);
+  const [sweepParam, setSweepParam] = useState<string>(
+    script.params[0]?.name ?? ""
+  );
+  const [sweepText, setSweepText] = useState("");
+  const [autoPublish, setAutoPublish] = useState(true);
   const [runningSelf, setRunningSelf] = useState(false);
+  const [sweepProgress, setSweepProgress] = useState<{
+    index: number;
+    total: number;
+    current: string;
+  } | null>(null);
+  const cancelSweepRef = useRef(false);
+  const [publishingTable, setPublishingTable] = useState(false);
   const [feedback, setFeedback] = useState<{
     ok: boolean;
     message: string;
+    publishedToNotebook?: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -194,9 +376,18 @@ function ProtocolCard({
       }
       return next;
     });
-  }, [script.id, script.params]);
+    if (script.params.length > 0 && !script.params.some(p => p.name === sweepParam)) {
+      setSweepParam(script.params[0].name);
+    }
+  }, [script.id, script.params, sweepParam]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const sweepItems = useMemo(() => parseSweepItems(sweepText), [sweepText]);
+  const successfulRuns = useMemo(
+    () => runs.filter(r => r.status === "success"),
+    [runs]
+  );
+
+  const handleSingleRun = async (e: React.FormEvent) => {
     e.preventDefault();
     setRunningSelf(true);
     setFeedback(null);
@@ -209,6 +400,88 @@ function ProtocolCard({
     }
   };
 
+  const handleSweepRun = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sweepParam || sweepItems.length === 0) {
+      setFeedback({
+        ok: false,
+        message: `Enter one or more comma-separated values for "${sweepParam}".`,
+      });
+      return;
+    }
+
+    cancelSweepRef.current = false;
+    setRunningSelf(true);
+    setFeedback(null);
+
+    let okCount = 0;
+    let failCount = 0;
+    const collectedNewRuns: ScriptRunRecord[] = [];
+
+    for (let i = 0; i < sweepItems.length; i++) {
+      if (cancelSweepRef.current) break;
+      const item = sweepItems[i];
+      setSweepProgress({ index: i + 1, total: sweepItems.length, current: item });
+      const runParams = { ...values, [sweepParam]: item };
+      const res = await onRun(script.id, script.sourceTs, runParams);
+      if (res.ok && res.run) {
+        okCount++;
+        collectedNewRuns.push(res.run);
+      } else {
+        failCount++;
+      }
+    }
+
+    setSweepProgress(null);
+
+    let publishedRows = 0;
+    if (autoPublish && okCount > 0) {
+      // Combine newest runs with existing runs for this script
+      const latestSnapRuns =
+        useWorkspaceStore
+          .getState()
+          .snapshot?.scriptRuns.filter(r => r.scriptId === script.id) ?? [];
+      const merged =
+        latestSnapRuns.length > 0
+          ? latestSnapRuns
+          : [...collectedNewRuns.reverse(), ...runs];
+      publishedRows = await onPublishSweepTable(script, merged);
+    }
+
+    setRunningSelf(false);
+    const cancelledNote = cancelSweepRef.current ? " (stopped early)" : "";
+    if (okCount === 0) {
+      setFeedback({
+        ok: false,
+        message: `Sweep finished with ${failCount} error${failCount !== 1 ? "s" : ""}${cancelledNote}.`,
+      });
+    } else {
+      setFeedback({
+        ok: true,
+        message:
+          `Sweep complete: ${okCount}/${sweepItems.length} succeeded${failCount > 0 ? ` (${failCount} failed)` : ""}${cancelledNote}` +
+          (publishedRows > 0
+            ? ` · Published ${publishedRows} rows to Notebook.`
+            : "."),
+        publishedToNotebook: publishedRows > 0,
+      });
+    }
+  };
+
+  const handlePublishExisting = async () => {
+    setPublishingTable(true);
+    setFeedback(null);
+    const count = await onPublishSweepTable(script, runs);
+    setPublishingTable(false);
+    if (count > 0) {
+      setFeedback({
+        ok: true,
+        message: `Published ${count} row${count !== 1 ? "s" : ""} to Notebook table.`,
+        publishedToNotebook: true,
+      });
+    }
+  };
+
   const paramKeys = useMemo(
     () => new Set(script.params.map(p => p.name)),
     [script.params]
@@ -216,7 +489,10 @@ function ProtocolCard({
 
   return (
     <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 overflow-hidden">
-      <form onSubmit={handleSubmit} className="p-4 space-y-3.5">
+      <form
+        onSubmit={sweepMode ? handleSweepRun : handleSingleRun}
+        className="p-4 space-y-3.5"
+      >
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 space-y-1">
             <div className="flex items-center gap-2 flex-wrap">
@@ -235,6 +511,22 @@ function ProtocolCard({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {script.params.length > 0 && (
+              <button
+                type="button"
+                disabled={runningSelf}
+                onClick={() => setSweepMode(v => !v)}
+                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-[11px] font-medium border transition-colors ${
+                  sweepMode
+                    ? "border-teal-300 bg-teal-50 text-teal-800 dark:border-teal-800 dark:bg-teal-950/60 dark:text-teal-300"
+                    : "border-transparent text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                }`}
+                title="Run this protocol across a list of values and auto-publish a Notebook comparison table"
+              >
+                <ListChecks size={12} />
+                Sweep
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowCode(v => !v)}
@@ -243,22 +535,38 @@ function ProtocolCard({
               {showCode ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
               Code
             </button>
-            <button
-              type="submit"
-              disabled={isRunningGlobal}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-teal-600 text-white text-xs font-medium hover:bg-teal-700 disabled:opacity-50 transition-colors"
-            >
-              {runningSelf ? (
-                <Loader2 size={12} className="animate-spin" />
-              ) : (
-                <Play size={12} />
-              )}
-              Run
-            </button>
+            {sweepProgress ? (
+              <button
+                type="button"
+                onClick={() => {
+                  cancelSweepRef.current = true;
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-rose-600 text-white text-xs font-medium hover:bg-rose-700 transition-colors"
+              >
+                <Square size={10} />
+                Stop
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={isRunningGlobal}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-teal-600 text-white text-xs font-medium hover:bg-teal-700 disabled:opacity-50 transition-colors"
+              >
+                {runningSelf ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : (
+                  <Play size={12} />
+                )}
+                {sweepMode
+                  ? `Run Sweep${sweepItems.length > 0 ? ` (${sweepItems.length})` : ""}`
+                  : "Run"}
+              </button>
+            )}
           </div>
         </div>
 
-        {script.params.length > 0 && (
+        {/* Single-run parameter form */}
+        {!sweepMode && script.params.length > 0 && (
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             {script.params.map(p => (
               <label key={p.name} className="block space-y-1">
@@ -279,15 +587,142 @@ function ProtocolCard({
           </div>
         )}
 
+        {/* Batch Sweep form */}
+        {sweepMode && script.params.length > 0 && (
+          <div className="rounded-lg border border-teal-200/80 dark:border-teal-900/70 bg-teal-50/35 dark:bg-teal-950/20 p-3 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 text-[11px]">
+                <span className="font-medium text-zinc-600 dark:text-zinc-300">
+                  Sweep parameter:
+                </span>
+                <select
+                  value={sweepParam}
+                  onChange={e => setSweepParam(e.target.value)}
+                  disabled={runningSelf}
+                  className="rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2 py-0.5 text-xs font-mono text-zinc-800 dark:text-zinc-200"
+                >
+                  {script.params.map(p => (
+                    <option key={p.name} value={p.name}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-600 dark:text-zinc-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={autoPublish}
+                  onChange={e => setAutoPublish(e.target.checked)}
+                  disabled={runningSelf}
+                  className="rounded border-zinc-300 text-teal-600 focus:ring-teal-500"
+                />
+                Auto-publish Notebook table
+              </label>
+            </div>
+
+            <div className="space-y-1.5">
+              <textarea
+                value={sweepText}
+                onChange={e => setSweepText(e.target.value)}
+                disabled={runningSelf}
+                rows={2}
+                placeholder={`Type or paste comma- or newline-separated ${sweepParam} values…`}
+                className="w-full rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
+              />
+              {sweepItems.length > 0 ? (
+                <div className="flex items-center gap-1 flex-wrap pt-0.5">
+                  {sweepItems.map(item => (
+                    <span
+                      key={item}
+                      className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white dark:bg-zinc-900 border border-teal-200 dark:border-teal-900 text-teal-800 dark:text-teal-300"
+                    >
+                      {item}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 text-[11px] text-zinc-500">
+                  <span>Enter values above, or</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSweepText(
+                        sweepParam === "drug"
+                          ? "enzalutamide, bicalutamide, darolutamide, proxalutamide, camostat"
+                          : values[sweepParam] || ""
+                      )
+                    }
+                    className="text-teal-700 dark:text-teal-300 font-medium hover:underline"
+                  >
+                    {sweepParam === "drug"
+                      ? "fill example list (5 drugs)"
+                      : `use "${values[sweepParam] || sweepParam}"`}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {script.params.length > 1 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 border-t border-teal-200/60 dark:border-teal-900/50">
+                {script.params
+                  .filter(p => p.name !== sweepParam)
+                  .map(p => (
+                    <label key={p.name} className="block space-y-1">
+                      <span className="block text-[10px] font-medium uppercase tracking-wider text-zinc-400">
+                        Fixed · {p.name}
+                      </span>
+                      <input
+                        type="text"
+                        value={values[p.name] ?? ""}
+                        disabled={runningSelf}
+                        onChange={e =>
+                          setValues(prev => ({
+                            ...prev,
+                            [p.name]: e.target.value,
+                          }))
+                        }
+                        className="w-full rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2.5 py-1 text-xs text-zinc-900 dark:text-zinc-100"
+                      />
+                    </label>
+                  ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Live Sweep Progress */}
+        {sweepProgress && (
+          <div className="flex items-center gap-2.5 px-3 py-2 rounded-md bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200/80 dark:border-teal-900/70 text-[11px] text-teal-800 dark:text-teal-200">
+            <Loader2 size={12} className="animate-spin shrink-0" />
+            <span>
+              Running{" "}
+              <strong className="font-mono">
+                {sweepProgress.index}/{sweepProgress.total}
+              </strong>
+              : <span className="font-medium">{sweepProgress.current}</span>…
+            </span>
+          </div>
+        )}
+
         {feedback && (
           <div
-            className={`text-[11px] px-2.5 py-1.5 rounded-md border ${
+            className={`flex items-center justify-between gap-2 text-[11px] px-2.5 py-1.5 rounded-md border ${
               feedback.ok
                 ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-700 dark:text-emerald-300"
                 : "bg-red-500/10 border-red-500/20 text-red-700 dark:text-red-300"
             }`}
           >
-            {feedback.message}
+            <span>{feedback.message}</span>
+            {feedback.publishedToNotebook && (
+              <button
+                type="button"
+                onClick={onOpenNotebook}
+                className="inline-flex items-center gap-1 font-semibold hover:underline shrink-0"
+              >
+                Open Notebook
+                <ArrowUpRight size={12} />
+              </button>
+            )}
           </div>
         )}
       </form>
@@ -313,97 +748,116 @@ function ProtocolCard({
       )}
 
       {runs.length > 0 && (
-        <div className="border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-950/40 divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
-          {runs.map(r => {
-            const parsed = safeParseOutput(r.outputJson);
-            const summaryPairs = parsed
-              ? formatSummaryPairs(parsed, paramKeys)
-              : [];
-            const paramEntries = Object.entries(r.params || {});
+        <div className="border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-950/40">
+          <div className="px-4 py-1.5 border-b border-zinc-200/70 dark:border-zinc-800/70 flex items-center justify-between text-[10px]">
+            <span className="font-semibold uppercase tracking-wider text-zinc-400">
+              Runs ({runs.length})
+            </span>
+            {successfulRuns.length > 0 && (
+              <button
+                type="button"
+                disabled={publishingTable || runningSelf}
+                onClick={handlePublishExisting}
+                className="inline-flex items-center gap-1 text-zinc-500 hover:text-teal-700 dark:hover:text-teal-300 font-medium disabled:opacity-50"
+                title="Publish or refresh a sortable comparison table in the Notebook tab from these runs"
+              >
+                <Table2 size={11} />
+                {publishingTable ? "Publishing…" : "Publish Table to Notebook"}
+              </button>
+            )}
+          </div>
+          <div className="divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
+            {runs.map(r => {
+              const parsed = safeParseOutput(r.outputJson);
+              const summaryPairs = parsed
+                ? formatSummaryPairs(parsed, paramKeys)
+                : [];
+              const paramEntries = Object.entries(r.params || {});
 
-            return (
-              <div key={r.id} className="px-4 py-2.5 space-y-1.5">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-2 flex-wrap min-w-0">
-                    {r.status === "success" ? (
-                      <CheckCircle2
-                        size={13}
-                        className="text-emerald-500 shrink-0"
-                      />
-                    ) : (
-                      <XCircle size={13} className="text-red-500 shrink-0" />
-                    )}
-                    {paramEntries.length > 0 ? (
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        {paramEntries.map(([k, v]) => (
-                          <span
-                            key={k}
-                            className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200"
-                          >
-                            <span className="text-zinc-400">{k}:</span>
-                            <span className="font-medium">{String(v)}</span>
-                          </span>
-                        ))}
-                      </div>
-                    ) : (
-                      <span className="text-[11px] text-zinc-500">Run</span>
-                    )}
-                    <span className="text-[10px] font-mono text-zinc-400">
-                      {r.durationMs}ms
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-1 flex-wrap">
-                    {r.claimIds.map(id => (
-                      <button
-                        key={`c-${id}`}
-                        type="button"
-                        onClick={() => focusClaim(id, false)}
-                        className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 font-mono text-[10px] font-semibold hover:bg-sky-500/25"
-                      >
-                        C{id + 1}
-                      </button>
-                    ))}
-                    {r.evidenceIds.map(id => (
-                      <button
-                        key={`e-${id}`}
-                        type="button"
-                        onClick={() => focusEvidence(id, null)}
-                        className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-mono text-[10px] font-semibold hover:bg-emerald-500/25"
-                      >
-                        E{id + 1}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {r.error && (
-                  <div className="text-[11px] font-mono text-red-600 dark:text-red-400">
-                    {r.error}
-                  </div>
-                )}
-
-                {summaryPairs.length > 0 ? (
-                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-zinc-600 dark:text-zinc-400 pl-5">
-                    {summaryPairs.map(([k, v]) => (
-                      <span key={k}>
-                        <span className="text-zinc-400">{k}: </span>
-                        <span className="font-mono text-zinc-800 dark:text-zinc-200">
-                          {v}
-                        </span>
+              return (
+                <div key={r.id} className="px-4 py-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 flex-wrap min-w-0">
+                      {r.status === "success" ? (
+                        <CheckCircle2
+                          size={13}
+                          className="text-emerald-500 shrink-0"
+                        />
+                      ) : (
+                        <XCircle size={13} className="text-red-500 shrink-0" />
+                      )}
+                      {paramEntries.length > 0 ? (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {paramEntries.map(([k, v]) => (
+                            <span
+                              key={k}
+                              className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200"
+                            >
+                              <span className="text-zinc-400">{k}:</span>
+                              <span className="font-medium">{String(v)}</span>
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-zinc-500">Run</span>
+                      )}
+                      <span className="text-[10px] font-mono text-zinc-400">
+                        {r.durationMs}ms
                       </span>
-                    ))}
+                    </div>
+
+                    <div className="flex items-center gap-1 flex-wrap">
+                      {r.claimIds.map(id => (
+                        <button
+                          key={`c-${id}`}
+                          type="button"
+                          onClick={() => focusClaim(id, false)}
+                          className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 font-mono text-[10px] font-semibold hover:bg-sky-500/25"
+                        >
+                          C{id + 1}
+                        </button>
+                      ))}
+                      {r.evidenceIds.map(id => (
+                        <button
+                          key={`e-${id}`}
+                          type="button"
+                          onClick={() => focusEvidence(id, null)}
+                          className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-mono text-[10px] font-semibold hover:bg-emerald-500/25"
+                        >
+                          E{id + 1}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                ) : (
-                  r.outputJson && (
-                    <pre className="text-[10px] font-mono text-zinc-600 dark:text-zinc-400 bg-white dark:bg-zinc-950 rounded p-2 overflow-x-auto max-h-24 ml-5">
-                      {r.outputJson}
-                    </pre>
-                  )
-                )}
-              </div>
-            );
-          })}
+
+                  {r.error && (
+                    <div className="text-[11px] font-mono text-red-600 dark:text-red-400">
+                      {r.error}
+                    </div>
+                  )}
+
+                  {summaryPairs.length > 0 ? (
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-zinc-600 dark:text-zinc-400 pl-5">
+                      {summaryPairs.map(([k, v]) => (
+                        <span key={k}>
+                          <span className="text-zinc-400">{k}: </span>
+                          <span className="font-mono text-zinc-800 dark:text-zinc-200">
+                            {v}
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    r.outputJson && (
+                      <pre className="text-[10px] font-mono text-zinc-600 dark:text-zinc-400 bg-white dark:bg-zinc-950 rounded p-2 overflow-x-auto max-h-24 ml-5">
+                        {r.outputJson}
+                      </pre>
+                    )
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>
@@ -415,6 +869,8 @@ export default function ScriptsTab() {
   const isRunning = useWorkspaceStore(s => s.isRunningScript);
   const runScript = useWorkspaceStore(s => s.runScript);
   const saveScript = useWorkspaceStore(s => s.saveScript);
+  const publishView = useWorkspaceStore(s => s.publishView);
+  const setWorkbenchTab = useWorkspaceStore(s => s.setWorkbenchTab);
   const focusEvidence = useWorkspaceStore(s => s.focusEvidence);
   const focusClaim = useWorkspaceStore(s => s.focusClaim);
 
@@ -448,6 +904,22 @@ export default function ScriptsTab() {
       e.meta.runtime === "mcp" &&
       (e.toolClass === "observation" || e.toolClass === "literature")
   );
+
+  const handlePublishSweepTable = async (
+    script: ScriptRecord,
+    runs: ScriptRunRecord[]
+  ): Promise<number> => {
+    const view = buildSweepTableView(script, runs);
+    if (!view) return 0;
+    await publishView({
+      slug: view.slug,
+      kind: "table",
+      title: view.title,
+      description: view.description,
+      spec: view.spec,
+    });
+    return view.spec.rows.length;
+  };
 
   const parseParams = (): Record<string, unknown> | null => {
     try {
@@ -515,7 +987,7 @@ export default function ScriptsTab() {
                 Protocols ({snapshot.scripts.length})
               </div>
               <span className="text-[11px] text-zinc-400">
-                Deterministic replay · zero LLM drift
+                Deterministic replay & batch sweeps · zero LLM drift
               </span>
             </div>
 
@@ -528,6 +1000,8 @@ export default function ScriptsTab() {
                 onRun={(scriptId, src, params) =>
                   runScript({ scriptId, sourceTs: src, params })
                 }
+                onPublishSweepTable={handlePublishSweepTable}
+                onOpenNotebook={() => setWorkbenchTab("canvas")}
                 onForkToScratchpad={handleForkToScratchpad}
                 focusEvidence={focusEvidence}
                 focusClaim={focusClaim}

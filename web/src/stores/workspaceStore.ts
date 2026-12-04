@@ -11,12 +11,15 @@ import { parseSSE } from "../lib/sse.ts";
 import type {
   AnnotationStance,
   AnnotationTargetType,
+  CanvasViewKind,
+  CanvasViewSpec,
   InspectorTarget,
   McpServerStatus,
   MessageToolCallRecord,
   ProviderName,
   RepairMode,
   ScriptParamSpec,
+  ScriptRunRecord,
   Settings,
   WorkbenchTab,
   Workspace,
@@ -130,11 +133,18 @@ interface AppState {
   }) => Promise<void>;
   deleteAnnotation: (annotationId: string) => Promise<void>;
   deleteView: (viewId: string) => Promise<void>;
+  publishView: (opts: {
+    slug?: string;
+    kind: CanvasViewKind;
+    title: string;
+    description?: string;
+    spec: CanvasViewSpec;
+  }) => Promise<void>;
   runScript: (opts: {
     scriptId?: string;
     sourceTs?: string;
     params?: Record<string, unknown>;
-  }) => Promise<{ ok: boolean; error?: string }>;
+  }) => Promise<{ ok: boolean; error?: string; run?: ScriptRunRecord }>;
   saveScript: (opts: {
     id?: string;
     name: string;
@@ -573,19 +583,28 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
     set({ snapshot, impactHighlightClaimIds: [] });
   },
 
+  publishView: async opts => {
+    const id = get().activeWorkspaceId;
+    if (!id) return;
+    await apiPost(`/workspaces/${id}/views`, opts);
+    const snapshot = await apiGet<WorkspaceSnapshot>(`/workspaces/${id}`);
+    set({ snapshot });
+  },
+
   runScript: async opts => {
     const id = get().activeWorkspaceId;
     if (!id) return { ok: false, error: "No active workspace" };
     set({ isRunningScript: true, error: null });
     try {
       const res = await apiPost<{
-        run: { status: "success" | "error"; error?: string };
+        run: ScriptRunRecord;
         snapshot: WorkspaceSnapshot;
       }>(`/workspaces/${id}/scripts/run`, opts);
       set({ snapshot: res.snapshot, isRunningScript: false });
       return {
         ok: res.run.status === "success",
         error: res.run.error,
+        run: res.run,
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
