@@ -1,0 +1,84 @@
+---
+name: charmdec
+description: >-
+  Conduct evidence-first biomedical and scientific research inside CharmDec via
+  its MCP server (http://localhost:3002/mcp). Use this skill whenever the user
+  wants to investigate a question in CharmDec, inspect or respond to their
+  CharmDec annotations/disputes, run biomedical MCP tools or sandboxed scripts
+  against the verified ledger, submit anchored claims, or publish live visual
+  views (tables, evidence matrices, briefs, charts) to the CharmDec Canvas.
+---
+
+# CharmDec Research Workbench Skill
+
+Use CharmDec as a shared, verifiable research canvas with the user rather than
+dumping long walls of raw tool JSON into chat.
+
+## Prerequisites
+
+- CharmDec server running on `http://localhost:3002` (`npm run dev` in `charmdec`).
+- Connected via MCP (`charmdec_*` tools available). If `charmdec_*` tools are
+  not loaded yet, remind the user to add `http://localhost:3002/mcp` to
+  `~/.gemini/config/mcp_config.json` (or **Additional Options (...) > MCP Servers**).
+
+## Standard Operating Loop
+
+1. **Orient & Read Human Feedback First**
+   - Call `charmdec_list_workspaces` to find the active workspace (or
+     `charmdec_create_workspace` for a new investigation).
+   - Call `charmdec_get_workspace` and inspect:
+     - `annotations` with `status: "open"` (prioritize `disputed` items and
+       workspace directives).
+     - Existing `evidence` (`E#`), `claims` (`C#`), and `views` (reuse existing
+       `slug`s when updating views rather than duplicating cards).
+     - Ledger health (`premiseFailed`, `rejected`, `unverified`, `error` evidence).
+
+2. **Gather Evidence & Compute Deterministically**
+   - Discover available biomedical tools with `charmdec_list_tools`.
+   - Call individual read-only tools with `charmdec_call_tool` — every call is
+     recorded as immutable evidence `E#` with its `toolClass` (`observation`,
+     `literature`, `compute`).
+   - For multi-step joins, filtering, statistics, or fan-out across multiple
+     candidates, run a QuickJS-WASM script via `charmdec_run_script` (use
+     `ctx.observe(...)`, `ctx.declare(...)`, and `ctx.derive(...)`).
+   - **Never hide failures:** If a tool returns `status: "error"` or `"empty"`,
+     record it as a Coverage Gap in the Canvas brief rather than silently
+     skipping it.
+
+3. **Verify Anchors Before Submitting Claims**
+   - Call `charmdec_inspect_evidence` on any `E#` you plan to cite so you use
+     exact verbatim `span` quotes or verified `jsonpath` expressions from
+     `prettyText`.
+   - Submit claims via `charmdec_submit_claims` with accurate epistemic kinds:
+     - `observed`: direct fact from an `observation` tool with exact anchor.
+     - `declared`: claim from a `literature` tool (include `sourceIds` like PMIDs).
+     - `derived`: result of a `compute` tool / `ctx.derive` script (with
+       `premises` if built on earlier claims).
+     - `marked`: synthesis/hypothesis combining `premises` (`["C1", "C2"]`).
+   - If a claim lands `unverified` or `rejected`, inspect the returned witness
+     reason and revise using `supersedes` (in `assisted` mode) rather than
+     leaving broken claims unaddressed.
+
+4. **Publish Live Visual Views to the Canvas**
+   - Use `charmdec_publish_view` with stable `slug`s so the UI updates cleanly
+     in place:
+     - `brief` (`slug: "summary"`): concise synthesis + explicit `gaps`.
+     - `matrix` (`slug: "evidence-matrix"`): candidates/hypotheses × evidence
+       dimensions (`supports` / `refutes` / `mixed` / `gap`).
+     - `table` (`slug: "comparison"` or domain slug): sortable structured rows.
+     - `chart` (`slug: "metrics"`): horizontal bar chart or grounded image.
+   - Always include `evidenceIds` (`["E1"]`) and `claimIds` (`["C1"]`) on rows,
+     cells, sections, and bars so the user can click straight to raw evidence
+     and so Rule 5 broken-backing warnings update automatically if anything is
+     retracted.
+   - See [references/view-specs.md](./references/view-specs.md) for exact JSON
+     schemas of all four view kinds.
+
+5. **Close the Loop on User Annotations**
+   - If the user disputed a claim or evidence item and you confirmed it is
+     wrong, retract it via `charmdec_retract` (Rule 5 cascades automatically)
+     and update affected Canvas views.
+   - Call `charmdec_resolve_annotation` for every user note/dispute you
+     addressed with a crisp 1-sentence resolution explaining what changed.
+   - In chat with the user, summarize high-level findings and point to the
+     updated Canvas views rather than repeating full tables verbatim.
