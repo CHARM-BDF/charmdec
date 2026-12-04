@@ -8,13 +8,17 @@ import { useWorkspaceStore } from "./stores/workspaceStore.ts";
 
 export default function App() {
   const bootstrap = useWorkspaceStore(s => s.bootstrap);
+  const disconnectLiveEvents = useWorkspaceStore(s => s.disconnectLiveEvents);
   const theme = useWorkspaceStore(s => s.settings?.theme ?? "system");
   const chatDrawerOpen = useWorkspaceStore(s => s.chatDrawerOpen);
   const inspectorOpen = useWorkspaceStore(s => s.inspectorTarget !== null);
 
   useEffect(() => {
     bootstrap();
-  }, [bootstrap]);
+    return () => {
+      disconnectLiveEvents();
+    };
+  }, [bootstrap, disconnectLiveEvents]);
 
   useEffect(() => {
     const root = document.documentElement;

@@ -23,8 +23,47 @@ import type {
   WorkspaceSnapshot,
 } from "../types.ts";
 
-let activeEventSource: EventSource | null = null;
-let globalEventSource: EventSource | null = null;
+const SSE_KEY = "__charmdecEventSource" as const;
+const SSE_TIMER_KEY = "__charmdecSseTimer" as const;
+const UNLOAD_BOUND_KEY = "__charmdecUnloadBound" as const;
+
+type GlobalWithSse = typeof globalThis & {
+  [SSE_KEY]?: EventSource | null;
+  [SSE_TIMER_KEY]?: number | null;
+  [UNLOAD_BOUND_KEY]?: boolean;
+};
+
+function closeGlobalEventSource() {
+  const g = globalThis as GlobalWithSse;
+  if (g[SSE_TIMER_KEY] != null) {
+    window.clearTimeout(g[SSE_TIMER_KEY]!);
+    g[SSE_TIMER_KEY] = null;
+  }
+  if (g[SSE_KEY]) {
+    g[SSE_KEY]!.close();
+    g[SSE_KEY] = null;
+  }
+}
+
+if (typeof window !== "undefined") {
+  const g = globalThis as GlobalWithSse;
+  if (!g[UNLOAD_BOUND_KEY]) {
+    g[UNLOAD_BOUND_KEY] = true;
+    window.addEventListener("beforeunload", closeGlobalEventSource);
+  }
+}
+
+const viteHot = (
+  import.meta as unknown as { hot?: { dispose: (cb: () => void) => void } }
+).hot;
+if (viteHot) {
+  viteHot.dispose(() => {
+    closeGlobalEventSource();
+  });
+}
+
+let bootstrapPromise: Promise<void> | null = null;
+let refreshTimer: number | null = null;
 
 interface AppState {
   workspaces: Workspace[];
@@ -35,6 +74,7 @@ interface AppState {
   liveConnected: boolean;
   lastLiveEvent: string | null;
   chatDrawerOpen: boolean;
+  isCreatingWorkspace: boolean;
 
   // Streaming state
   isStreaming: boolean;
@@ -62,6 +102,8 @@ interface AppState {
 
   // Actions
   bootstrap: () => Promise<void>;
+  connectLiveEvents: () => void;
+  disconnectLiveEvents: () => void;
   loadWorkspaces: () => Promise<void>;
   selectWorkspace: (id: string) => Promise<void>;
   refreshActiveSnapshot: () => Promise<void>;
@@ -125,6 +167,7 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
   liveConnected: false,
   lastLiveEvent: null,
   chatDrawerOpen: false,
+  isCreatingWorkspace: false,
 
   isStreaming: false,
   streamingText: "",
@@ -154,52 +197,121 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
   mcpServers: [],
   isRunningScript: false,
 
-  bootstrap: async () => {
-    try {
-      const [settings, models, mcpRes, workspaces] = await Promise.all([
-        apiGet<Settings>("/settings"),
-        apiGet<Record<ProviderName, string[]>>("/models"),
-        apiGet<{ servers: McpServerStatus[] }>("/mcp/status"),
-        apiGet<Workspace[]>("/workspaces"),
-      ]);
-      set({
-        settings,
-        models,
-        mcpServers: mcpRes.servers,
-        workspaces,
-      });
+  connectLiveEvents: () => {
+    closeGlobalEventSource();
+    const g = globalThis as GlobalWithSse;
 
-      if (workspaces.length > 0) {
-        await get().selectWorkspace(workspaces[0].id);
-      } else {
-        await get().createWorkspace("New Investigation");
+    const open = () => {
+      // Close again in case a racing timer fired
+      if (g[SSE_KEY]) {
+        g[SSE_KEY]!.close();
+        g[SSE_KEY] = null;
       }
+      const es = new EventSource("/api/events");
+      g[SSE_KEY] = es;
 
-      // Subscribe to global workspace updates (e.g. MCP agent creating a new workspace)
-      if (globalEventSource) globalEventSource.close();
-      globalEventSource = new EventSource("/api/events");
-      globalEventSource.addEventListener("connected", () => {
+      es.addEventListener("connected", () => {
         set({ liveConnected: true });
       });
-      globalEventSource.addEventListener("workspace_changed", evt => {
+
+      es.addEventListener("workspace_changed", evt => {
         try {
           const data = JSON.parse((evt as MessageEvent).data) as {
             workspaceId: string;
             reason: string;
           };
           set({ lastLiveEvent: data.reason });
-          get().loadWorkspaces();
-          if (data.reason === "workspace_created") {
-            get().selectWorkspace(data.workspaceId);
+
+          // Auto-switch when an external MCP agent creates a new workspace
+          if (
+            data.reason === "workspace_created" &&
+            !get().isCreatingWorkspace &&
+            data.workspaceId !== get().activeWorkspaceId
+          ) {
+            void get().loadWorkspaces();
+            void get().selectWorkspace(data.workspaceId);
+            return;
           }
+
+          // Coalesce bursts of live updates into a single clean refresh
+          if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+          refreshTimer = window.setTimeout(() => {
+            refreshTimer = null;
+            void get().loadWorkspaces();
+            if (data.workspaceId === get().activeWorkspaceId) {
+              void get().refreshActiveSnapshot();
+            }
+          }, 60);
         } catch {}
       });
-      globalEventSource.onerror = () => {
+
+      es.onerror = () => {
         set({ liveConnected: false });
       };
-    } catch (err) {
-      set({ error: err instanceof Error ? err.message : String(err) });
+    };
+
+    // Wait until initial document load completes so the browser tab spinner
+    // finishes cleanly and never circles indefinitely on the SSE stream.
+    const scheduleOpen = () => {
+      g[SSE_TIMER_KEY] = window.setTimeout(() => {
+        g[SSE_TIMER_KEY] = null;
+        open();
+      }, 50);
+    };
+
+    if (document.readyState === "complete") {
+      scheduleOpen();
+    } else {
+      window.addEventListener("load", scheduleOpen, { once: true });
     }
+  },
+
+  disconnectLiveEvents: () => {
+    if (refreshTimer !== null) {
+      window.clearTimeout(refreshTimer);
+      refreshTimer = null;
+    }
+    closeGlobalEventSource();
+    set({ liveConnected: false });
+  },
+
+  bootstrap: async () => {
+    if (bootstrapPromise) {
+      await bootstrapPromise;
+      get().connectLiveEvents();
+      return;
+    }
+
+    bootstrapPromise = (async () => {
+      try {
+        const [settings, models, mcpRes, workspaces] = await Promise.all([
+          apiGet<Settings>("/settings"),
+          apiGet<Record<ProviderName, string[]>>("/models"),
+          apiGet<{ servers: McpServerStatus[] }>("/mcp/status"),
+          apiGet<Workspace[]>("/workspaces"),
+        ]);
+        set({
+          settings,
+          models,
+          mcpServers: mcpRes.servers,
+          workspaces,
+        });
+
+        if (workspaces.length > 0) {
+          await get().selectWorkspace(workspaces[0].id);
+        } else {
+          await get().createWorkspace("New Investigation");
+        }
+
+        get().connectLiveEvents();
+      } catch (err) {
+        set({ error: err instanceof Error ? err.message : String(err) });
+      } finally {
+        bootstrapPromise = null;
+      }
+    })();
+
+    await bootstrapPromise;
   },
 
   loadWorkspaces: async () => {
@@ -227,29 +339,34 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
       impactHighlightClaimIds: [],
       error: null,
     });
-
-    if (activeEventSource) activeEventSource.close();
-    activeEventSource = new EventSource(`/api/workspaces/${id}/events`);
-    activeEventSource.addEventListener("connected", () => {
-      set({ liveConnected: true });
-    });
-    activeEventSource.addEventListener("snapshot_updated", evt => {
-      try {
-        const data = JSON.parse((evt as MessageEvent).data) as { reason: string };
-        set({ lastLiveEvent: data.reason });
-      } catch {}
-      get().refreshActiveSnapshot();
-    });
   },
 
   createWorkspace: async (name = "New Investigation", repairMode = "assisted") => {
-    const snapshot = await apiPost<WorkspaceSnapshot>("/workspaces", {
-      name,
-      repairMode,
-    });
-    const workspaces = await apiGet<Workspace[]>("/workspaces");
-    set({ workspaces });
-    await get().selectWorkspace(snapshot.workspace.id);
+    if (get().isCreatingWorkspace) return;
+    set({ isCreatingWorkspace: true, error: null });
+    try {
+      const snapshot = await apiPost<WorkspaceSnapshot>("/workspaces", {
+        name,
+        repairMode,
+      });
+      const workspaces = await apiGet<Workspace[]>("/workspaces");
+      set({
+        workspaces,
+        activeWorkspaceId: snapshot.workspace.id,
+        snapshot,
+        selectedClaimId: null,
+        selectedEvidenceId: null,
+        highlightSpan: null,
+        inspectorTarget: null,
+        inspectorHistory: [],
+        impactHighlightClaimIds: [],
+        error: null,
+      });
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      set({ isCreatingWorkspace: false });
+    }
   },
 
   renameWorkspace: async (name: string) => {

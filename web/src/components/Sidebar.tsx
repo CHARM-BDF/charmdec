@@ -26,6 +26,7 @@ export default function Sidebar() {
   const activeWorkspaceId = useWorkspaceStore(s => s.activeWorkspaceId);
   const selectWorkspace = useWorkspaceStore(s => s.selectWorkspace);
   const createWorkspace = useWorkspaceStore(s => s.createWorkspace);
+  const isCreatingWorkspace = useWorkspaceStore(s => s.isCreatingWorkspace);
   const deleteWorkspace = useWorkspaceStore(s => s.deleteWorkspace);
   const mcpServers = useWorkspaceStore(s => s.mcpServers);
   const reconnectMcp = useWorkspaceStore(s => s.reconnectMcp);
@@ -58,11 +59,12 @@ export default function Sidebar() {
       <div className="p-2.5">
         <button
           type="button"
+          disabled={isCreatingWorkspace}
           onClick={() => createWorkspace()}
-          className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 hover:opacity-90 transition-opacity"
+          className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 hover:opacity-90 disabled:opacity-50 transition-opacity"
         >
           <Plus size={13} />
-          New Investigation
+          {isCreatingWorkspace ? "Creating..." : "New Investigation"}
         </button>
       </div>
 
