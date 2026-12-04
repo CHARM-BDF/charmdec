@@ -10,7 +10,7 @@ It evolves the ideas behind `charmchat` from a chat app with post-hoc provenance
 
 1. **Evidence & claims outlive single turns.** Every workspace maintains a server-owned, append-only **Epistemic Ledger** (`E0, E1, …` and `C0, C1, …`). Turn 3 can ground claims in turn 1's tool outputs, turn 2's derived tables, or supersede an earlier claim with full audit history.
 2. **One epistemic engine for chat and pipelines.** Interactive chat tool calls and reusable **Epistemic Code-Mode** scripts both execute through the same `EvidenceCtx` primitives (`observe`, `declare`, `derive`, `derivePython`, `claim`) and emit the exact same `LedgerOp` events.
-3. **Verify the epistemic core, isolate the shell.** Following [TUTORIAL_GREENFIELD.md](../LemmaScript/TUTORIAL_GREENFIELD.md), all epistemic classification, anti-laundering, ceiling enforcement, DAG integrity, Rule 5 failure propagation, supersession, and summary projections live in a pure, total TypeScript core verified in **Dafny** via `LemmaScript` and checked end-to-end as a multi-turn protocol via **`lemmascript-quint`**.
+3. **Verify the epistemic core, isolate the shell.** All epistemic classification, anti-laundering, ceiling enforcement, DAG integrity, Rule 5 failure propagation, supersession, and summary projections live in a pure, total TypeScript core verified in **Dafny** via `LemmaScript` and checked end-to-end as a multi-turn protocol via **`lemmascript-quint`**.
 4. **Defense in depth for LLM-authored code.** LLM/user orchestration scripts run in **QuickJS-WASM** (zero ambient host authority, strict memory/CPU caps, fresh pure isolate per `ctx.derive`), while heavy scientific Python runs in **hardened, networkless Docker** (`ctx.derivePython`) with read-only JSON inputs.
 5. **Live bridge to Eigenius.** Standalone by default (Node/TS + SQLite + MCP), with a 1-to-1 epistemic vocabulary (`observed`, `declared`, `derived`, `marked`) plus programmatic Eigon-JSON export (`reflection` or `prov` ontologies), formal `ReasoningSentence` → `Verdict: Holds` tracking, and first-class visual integration on the Evidence Graph, Side Inspector, and `Eigenius` tab.
 
@@ -128,7 +128,7 @@ charmdec/
 
 ### 3.2 LemmaScript + Quint-Friendly Types
 
-To ensure strict, fail-closed emission into both Dafny and `.contracts.qnt` (see [TRANSLATION.md](../lemmascript-quint/TRANSLATION.md)), `core/ledger.ts` uses only `boolean`, integer `number` (`int`/`nat`), string literal unions, records, discriminated unions, arrays, `Set`, and `Map`. **No floats, no `T | undefined`, no regexes, no `JSON.parse`.**
+To ensure strict, fail-closed emission into both Dafny and `.contracts.qnt`, `core/ledger.ts` uses only `boolean`, integer `number` (`int`/`nat`), string literal unions, records, discriminated unions, arrays, `Set`, and `Map`. **No floats, no `T | undefined`, no regexes, no `JSON.parse`.**
 
 ```ts
 //@ backend dafny
