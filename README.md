@@ -14,7 +14,8 @@ See [DESIGN.md](DESIGN.md) for the full architecture and verification boundary.
 - **Epistemic Code-Mode (`server/src/runner/`):** Run TypeScript scripts in **QuickJS-WASM** (zero ambient authority, 64 MB memory cap, CPU interrupt guard, fresh capability-free isolate per `ctx.derive`) plus hardened networkless Docker Python (`ctx.derivePython`) with read-only JSON inputs.
 - **Exact Anchor Verification & Bounded Repair (`server/src/anchors/`, `server/src/chat/`):** Structured `submit_claims` tool with deterministic `span`, `jsonpath`, and `whole` anchors. Switch per workspace between **Assisted** mode (bounded `SupersedeClaim` repairs with full audit trail) and **Strict Audit** mode (0 retries).
 - **Shared MCP Submodule (`mcp-servers/`):** Consumes [`CHARM-BDF/charm-mcp-servers`](https://github.com/CHARM-BDF/charm-mcp-servers) with declarative `registry.json` tool classes (`observation`, `literature`, `compute`, fail-closed `unclassified`) and `effect: "read"`.
-- **Full-Width Visual Workbench + Collapsible Chat Drawer (`web/`):** Canvas-first workbench with Claims, interactive DAG, Evidence Inspector with exact span highlighting, Script Deck, and an optional collapsible right-hand built-in chat drawer (supports Vertex AI including `claude-sonnet-5-5`, Anthropic, Bedrock, OpenAI, Gemini, and Ollama).
+- **Full-Width Visual Workbench + Collapsible Chat Drawer (`web/`):** Interactive Evidence Graph, Canvas Notebook, dedicated **Eigenius** kernel sync tab, Claims, non-yanking Side Peek Inspector with exact span highlighting, Script Deck, and an optional collapsible right-hand built-in chat drawer (supports Vertex AI including `claude-sonnet-5-5`, Anthropic, Bedrock, OpenAI, Gemini, and Ollama).
+- **Eigenius Kernel Integration (`server/src/eigenius/`, `web/src/components/workbench/EigeniusTab.tsx`):** Programmatically export verified claims, evidence, and literature citations as ontology-compliant Eigon-JSON (`reflection` or `prov` bootstrap ontologies), commit them to [Eigenius](https://github.com/eigenius/eigenius) over MCP, and mirror committed layers and kernel-checked `ReasoningSentence` verdicts (`Verdict: Holds`) directly onto CharmDec's Evidence Graph, Side Inspector, and Eigenius tab.
 
 ## Quick Start
 
@@ -82,6 +83,64 @@ npm run mcp
 | `charmdec_publish_view` | Publish or upsert (`slug`) a live `table`, `matrix`, `brief`, or `chart` view on the Canvas |
 | `charmdec_retract` | Retract an evidence record or claim (cascading Rule 5 across the ledger & live views) |
 | `charmdec_resolve_annotation` | Mark a human reviewer note/dispute as addressed with an explanation |
+| `charmdec_prepare_promotion` | Export verified claims, evidence, and citations as Eigenius-ready Eigon-JSON (`reflection` or `prov`) + formalization manifest |
+| `charmdec_record_promotion` | Record Eigenius commit provenance (`branch`, `layerId`, `resourceIri`, `verdict`) back onto CharmDec so layers & verdicts appear live in the UI |
+
+## Using CharmDec with Eigenius
+
+CharmDec acts as the **fast, evidence-first investigation workbench** (tool calling, exact span anchoring, interactive tables/matrices, and artifact filtering), while **Eigenius** acts as the **long-lived typed knowledge graph and formal reasoning kernel** (immutable content-addressed layers, EigenQL queries, and EigenTT-checked `ReasoningSentence` proofs).
+
+### 1. Run Eigenius (from the `namin/eigenius` `charmdec` branch for now)
+
+Until the MCP Streamable HTTP `405` fix and CBOR tag `27182` (`EIGENIUS_JSON_TAG`) fix are merged upstream, run Eigenius from the [`charmdec` branch of `namin/eigenius`](https://github.com/namin/eigenius/tree/charmdec):
+
+```bash
+git clone -b charmdec https://github.com/namin/eigenius.git
+cd eigenius
+docker compose up --build -d
+```
+
+> If you already have an Eigenius checkout, switch to the `charmdec` branch and rebuild the orchestrator:
+> ```bash
+> git remote add namin https://github.com/namin/eigenius.git
+> git fetch namin charmdec
+> git checkout -B charmdec namin/charmdec
+> docker compose up --build -d --no-deps orchestrator
+> ```
+
+Once running:
+- Eigenius MCP endpoint: `http://localhost:8080/mcp`
+- Eigenius Notebooks UI: `http://localhost:8080/notebooks/`
+
+### 2. Connect Both MCP Servers to Your Agent
+
+Add both `charmdec` and `eigenius` to your MCP client config (Antigravity, Cursor, Claude Code, etc.):
+
+```json
+{
+  "mcpServers": {
+    "charmdec": {
+      "url": "http://localhost:3002/mcp"
+    },
+    "eigenius": {
+      "url": "http://localhost:8080/mcp"
+    }
+  }
+}
+```
+
+### 3. Investigation → Promotion → Formal Verification Loop
+
+1. **Investigate in CharmDec:** Run biomedical MCP tools (`charmdec_call_tool`), anchor claims verbatim (`charmdec_submit_claims`), and publish visual summaries (`charmdec_publish_view`). Disputed or artifact claims stay isolated in the CharmDec ledger.
+2. **Export & Promote to Eigenius:** Call `charmdec_prepare_promotion` (defaults to `ontologyMode: "reflection"` to match the seeded Docker kernel; pass `claimIds` to exclude noisy/artifact claims) and load the returned `eigonJsonString` into Eigenius with `eigenius_load`.
+3. **Record Provenance Back in CharmDec:** Pass the returned Eigenius `branch`, `layerId`, and promoted `entries` to `charmdec_record_promotion`.
+4. **Formalize Synthesis Claims (Optional):** Commit `DeclarationTrace` witnesses + a domain bridge rule (`reflection:canonical_proposition`) followed by a `urn:eigenius:reasoning:ReasoningSentence` carrying a `JustifiedBy` certificate. Eigenius's AutoOnLoad `qc_validate_justification` gate type-checks the proof in EigenTT and mints a `Verdict: Holds` audit layer; record that layer with `verdict: "holds"` via `charmdec_record_promotion`.
+
+### 4. Inspecting Eigenius Live Inside CharmDec
+
+- **Evidence Graph (`Eigenius Kernel` column):** Committed Eigenius layers appear on the right connected by curved `promotes` edges from promoted claims/evidence (indigo for `Loaded`, emerald green for `Verified · Holds`). Hover any Eigenius layer node to trace its full upstream provenance back to raw `E#` tool payloads.
+- **Side Peek Layer Inspector:** Click any Eigenius layer node (or any claim's Eigenius badge) to inspect the branch, full copyable `layerId`, verdict, linked `C#`/`E#` resources with Eigenius URNs, a ready-to-copy **EigenQL** query, and a link to `http://localhost:8080/notebooks/`.
+- **`Eigenius` Workbench Tab:** Shows committed layers, kernel verdict counts, promoted resources, copyable EigenQL snippets, and a **Not Yet Promoted / Excluded** section highlighting artifacts kept out of Eigenius and synthesis claims ready for formalization.
 
 ## Verification & Testing
 
