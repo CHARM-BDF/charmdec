@@ -16,7 +16,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
         with:
@@ -27,28 +27,13 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
+          cache: npm
+      - run: npm ci
       - run: npm ci
         working-directory: server
       - run: npm ci
         working-directory: web
-      - uses: actions/checkout@v6
-        with:
-          repository: midspiral/LemmaScript
-          ref: main
-          path: .tooling/LemmaScript
-      - run: npm ci && npm run build
-        working-directory: .tooling/LemmaScript
-      - uses: actions/checkout@v6
-        with:
-          repository: midspiral/lemmascript-quint
-          ref: main
-          path: .tooling/lemmascript-quint
-      - run: npm ci && npm run build
-        working-directory: .tooling/lemmascript-quint
-      - run: npm install --global @informalsystems/quint@0.32.0 tsx
+      - run: npm install --global @informalsystems/quint@0.32.0
       - run: npm run verify:all
-        env:
-          LEMMASCRIPT_ROOT: ${{ github.workspace }}/.tooling/LemmaScript
-          LEMMASCRIPT_QUINT_ROOT: ${{ github.workspace }}/.tooling/lemmascript-quint
       - name: Check generated files are current
         run: git diff --exit-code -- core/src/ledger.dfy.gen core/src/ledger.dfy specs/ledger.contracts.qnt

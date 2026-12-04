@@ -73,9 +73,6 @@ charmdec/
 ├── LemmaScript-files.txt            # CI + local `lsc check` manifest
 ├── .github/workflows/verify.yml     # CI: Dafny + Quint TLC + MBT + server tests + web build
 ├── .agents/skills/charmdec/         # On-demand agent skill + Canvas view spec reference
-├── scripts/
-│   ├── tooling.mjs                  # Resolves LemmaScript & lemmascript-quint locally or in CI
-│   └── verify.mjs                   # Unified runner for Dafny, Quint emit, TLC, and mutation
 ├── core/                            # Verified pure TypeScript core (LemmaScript -> Dafny)
 │   ├── src/
 │   │   ├── ledger.ts                # Types, epistemic rules, apply(), recompute(), summary()
@@ -89,8 +86,7 @@ charmdec/
 │   ├── contracts.manifest.json      # Contract emission manifest
 │   ├── protocol.qnt                 # Multi-turn, parallel tools, script reruns, retraction/supersession
 │   ├── protocol_exhaustive.qnt      # Small finite instance for exhaustive TLC verification
-│   ├── quint-connect.ts             # Portable `runQuintMBT` loader (local sibling or CI `.tooling/`)
-│   └── mbt.test.ts                  # `lemmascript-quint` MBT driving the real LedgerStore
+│   └── mbt.test.ts                  # `lemmascript-quint/connect` MBT driving the real LedgerStore
 ├── server/                          # Trusted shell: Express + `node:sqlite` + QuickJS-WASM + MCP
 │   └── src/
 │       ├── app.ts                   # REST API, single `/api/events` SSE bus, Streamable HTTP `/mcp`
