@@ -16,6 +16,9 @@ import {
   ShieldAlert,
   History,
   Hash,
+  Layers,
+  Copy,
+  Check,
 } from "lucide-react";
 import {
   previewRetractClaimImpact,
@@ -29,19 +32,30 @@ import {
   TOOL_CLASS_BADGE,
   statusLabel,
 } from "../lib/epistemic-ui.ts";
+import {
+  buildEigenqlQuery,
+  formatVerdictLabel,
+  groupPromotionsByLayer,
+  verdictBadgeStyle,
+} from "../lib/eigenius-ui.ts";
 import AnnotationBar from "./workbench/AnnotationBar.tsx";
 import type { ClaimStatus, EigeniusPromotionRecord } from "../types.ts";
 
 function EigeniusPromotionCard({
   promotions,
+  onInspectLayer,
 }: {
   promotions: EigeniusPromotionRecord[];
+  onInspectLayer: (layerId: string) => void;
 }) {
   if (promotions.length === 0) return null;
   return (
     <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-900/70 bg-indigo-50/50 dark:bg-indigo-950/25 p-3 space-y-2">
-      <div className="text-[10px] font-semibold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
-        Promoted to Eigenius
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+          <Layers size={11} />
+          Promoted to Eigenius
+        </span>
       </div>
       {promotions.map(p => (
         <div
@@ -49,17 +63,21 @@ function EigeniusPromotionCard({
           className="rounded-lg bg-white/80 dark:bg-zinc-900/70 border border-indigo-200/60 dark:border-indigo-900/50 p-2 space-y-1 text-[11px]"
         >
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <span className="font-mono font-semibold text-indigo-800 dark:text-indigo-200">
-              {p.branch}
-            </span>
-            {p.verdict && (
-              <span className="text-[9px] uppercase font-semibold px-1.5 py-0.2 rounded-full bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200">
-                {p.verdict}
+            <button
+              type="button"
+              onClick={() => onInspectLayer(p.layerId)}
+              className="inline-flex items-center gap-1 font-mono font-semibold text-indigo-700 dark:text-indigo-300 hover:underline"
+            >
+              <span>{p.branch}</span>
+              <span className="text-[10px] font-normal text-indigo-500">
+                @ {p.layerId.slice(0, 10)}… →
               </span>
-            )}
-          </div>
-          <div className="font-mono text-[10px] text-zinc-500 break-all">
-            layer: {p.layerId}
+            </button>
+            <span
+              className={`text-[9px] uppercase font-semibold px-1.5 py-0.2 rounded-full border ${verdictBadgeStyle(p.verdict)}`}
+            >
+              {formatVerdictLabel(p.verdict)}
+            </span>
           </div>
           <div className="font-mono text-[10px] text-zinc-600 dark:text-zinc-300 break-all">
             {p.resourceIri}
@@ -113,13 +131,23 @@ export default function InspectorDrawer() {
   const closeInspector = useWorkspaceStore(s => s.closeInspector);
   const focusClaim = useWorkspaceStore(s => s.focusClaim);
   const focusEvidence = useWorkspaceStore(s => s.focusEvidence);
+  const inspectEigeniusLayer = useWorkspaceStore(s => s.inspectEigeniusLayer);
   const retractClaim = useWorkspaceStore(s => s.retractClaim);
   const retractEvidence = useWorkspaceStore(s => s.retractEvidence);
   const setImpactHighlight = useWorkspaceStore(s => s.setImpactHighlight);
   const setWorkbenchTab = useWorkspaceStore(s => s.setWorkbenchTab);
 
   const [showArgs, setShowArgs] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const markRef = useRef<HTMLElement>(null);
+
+  const copyText = (key: string, value: string) => {
+    navigator.clipboard?.writeText(value);
+    setCopiedKey(key);
+    window.setTimeout(() => {
+      setCopiedKey(cur => (cur === key ? null : cur));
+    }, 1500);
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -376,7 +404,10 @@ export default function InspectorDrawer() {
           )}
 
           {/* Eigenius Kernel Promotion Record */}
-          <EigeniusPromotionCard promotions={claimPromotions} />
+          <EigeniusPromotionCard
+            promotions={claimPromotions}
+            onInspectLayer={inspectEigeniusLayer}
+          />
 
           {/* Reviewer Feedback */}
           <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 space-y-1.5">
@@ -619,7 +650,10 @@ export default function InspectorDrawer() {
           )}
 
           {/* Eigenius Kernel Promotion Record */}
-          <EigeniusPromotionCard promotions={evPromotions} />
+          <EigeniusPromotionCard
+            promotions={evPromotions}
+            onInspectLayer={inspectEigeniusLayer}
+          />
 
           {/* Payload with exact anchor highlight */}
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 overflow-hidden">
@@ -738,6 +772,208 @@ export default function InspectorDrawer() {
               annotations={anns}
               placeholder={`Feedback on "${view.title}" for your agent...`}
             />
+          </div>
+        </div>
+      </aside>
+    );
+  }
+
+  // ---------------- EIGENIUS LAYER INSPECTOR ----------------
+  if (target.kind === "eigenius") {
+    const layers = groupPromotionsByLayer(snapshot.promotions);
+    const layer = layers.find(l => l.layerId === target.layerId);
+    if (!layer) return null;
+
+    const claimEntries = layer.entries.filter(e => e.targetType === "claim");
+    const evEntries = layer.entries.filter(e => e.targetType === "evidence");
+    const eigenql = buildEigenqlQuery(layer);
+
+    return (
+      <aside className="w-[460px] max-w-[46vw] flex-shrink-0 flex flex-col border-l border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 shadow-xl z-30">
+        <header className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            {history.length > 0 && (
+              <button
+                type="button"
+                onClick={inspectorBack}
+                title="Back"
+                className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              >
+                <ArrowLeft size={14} />
+              </button>
+            )}
+            <Layers size={14} className="text-indigo-500 flex-shrink-0" />
+            <span className="font-mono text-xs font-bold text-zinc-900 dark:text-zinc-100 truncate">
+              Eigenius · {layer.branch}
+            </span>
+            <span
+              className={`text-[9px] font-semibold uppercase px-1.5 py-0.2 rounded-full border flex-shrink-0 ${verdictBadgeStyle(layer.topVerdict)}`}
+            >
+              {formatVerdictLabel(layer.topVerdict)}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={closeInspector}
+            title="Close inspector (Esc)"
+            className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          >
+            <X size={15} />
+          </button>
+        </header>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+          {/* Layer Hash & Actions */}
+          <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-900/70 bg-indigo-50/40 dark:bg-indigo-950/20 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                Committed Layer ID
+              </span>
+              <button
+                type="button"
+                onClick={() => copyText("layerId", layer.layerId)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium bg-white dark:bg-zinc-900 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50"
+              >
+                {copiedKey === "layerId" ? <Check size={10} /> : <Copy size={10} />}
+                {copiedKey === "layerId" ? "Copied" : "Copy"}
+              </button>
+            </div>
+            <div className="font-mono text-[11px] text-zinc-800 dark:text-zinc-200 break-all">
+              {layer.layerId}
+            </div>
+            {layer.notes && (
+              <p className="text-[11px] text-zinc-600 dark:text-zinc-300 leading-relaxed">
+                {layer.notes}
+              </p>
+            )}
+            <div className="flex items-center gap-2 pt-1 flex-wrap">
+              <button
+                type="button"
+                onClick={() => {
+                  setWorkbenchTab("eigenius");
+                  closeInspector();
+                }}
+                className="px-2.5 py-1 rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 text-[11px] font-medium hover:opacity-90"
+              >
+                Open Eigenius Tab →
+              </button>
+              <a
+                href="http://localhost:8080/notebooks/"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800"
+              >
+                Eigenius UI
+                <ExternalLink size={10} />
+              </a>
+            </div>
+          </div>
+
+          {/* Promoted Claims */}
+          {claimEntries.length > 0 && (
+            <div className="space-y-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                Promoted Claims ({claimEntries.length})
+              </div>
+              <div className="space-y-1.5">
+                {claimEntries.map(entry => {
+                  const cid = Number(entry.targetId);
+                  const claim = claimsById.get(cid);
+                  return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      onClick={() => focusClaim(cid, false)}
+                      className="w-full text-left rounded-xl border border-zinc-200 dark:border-zinc-800 hover:border-indigo-400 dark:hover:border-indigo-700 bg-white dark:bg-zinc-900/60 p-2.5 space-y-1 transition-colors"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {claim && <ClaimIcon status={claim.status} />}
+                          <span className="font-mono font-bold text-zinc-900 dark:text-zinc-100">
+                            {claim ? claim.label : `C${cid + 1}`}
+                          </span>
+                          {claim && (
+                            <span className="text-[10px] text-zinc-400 capitalize">
+                              {claim.effectiveKind}
+                            </span>
+                          )}
+                        </div>
+                        <span
+                          className={`text-[9px] font-semibold uppercase px-1.5 py-0.2 rounded-full border ${verdictBadgeStyle(entry.verdict)}`}
+                        >
+                          {formatVerdictLabel(entry.verdict)}
+                        </span>
+                      </div>
+                      {claim && (
+                        <p className="text-[11px] text-zinc-700 dark:text-zinc-200 line-clamp-2 leading-snug">
+                          {claim.meta.statement}
+                        </p>
+                      )}
+                      <div className="font-mono text-[10px] text-zinc-400 break-all">
+                        {entry.resourceIri}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Promoted Evidence */}
+          {evEntries.length > 0 && (
+            <div className="space-y-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                Promoted Evidence ({evEntries.length})
+              </div>
+              <div className="space-y-1.5">
+                {evEntries.map(entry => {
+                  const eid = Number(entry.targetId);
+                  const ev = evById.get(eid);
+                  return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      onClick={() => focusEvidence(eid, null)}
+                      className="w-full text-left rounded-xl border border-zinc-200 dark:border-zinc-800 hover:border-indigo-400 dark:hover:border-indigo-700 bg-white dark:bg-zinc-900/60 p-2.5 space-y-1 transition-colors"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-bold text-zinc-900 dark:text-zinc-100">
+                          {ev ? ev.label : `E${eid + 1}`}
+                        </span>
+                        {ev && (
+                          <span className="font-mono text-[10px] text-zinc-500 truncate">
+                            {ev.meta.toolName}
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-mono text-[10px] text-zinc-400 break-all">
+                        {entry.resourceIri}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Copyable EigenQL Query */}
+          <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 overflow-hidden">
+            <div className="px-3 py-1.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-[10px] text-zinc-500">
+              <span className="font-semibold uppercase tracking-wider">
+                EigenQL Query
+              </span>
+              <button
+                type="button"
+                onClick={() => copyText("eigenql", eigenql)}
+                className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 font-medium hover:underline"
+              >
+                {copiedKey === "eigenql" ? <Check size={10} /> : <Copy size={10} />}
+                {copiedKey === "eigenql" ? "Copied" : "Copy"}
+              </button>
+            </div>
+            <pre className="p-3 text-[11px] font-mono leading-relaxed overflow-x-auto text-zinc-800 dark:text-zinc-200">
+              {eigenql}
+            </pre>
           </div>
         </div>
       </aside>

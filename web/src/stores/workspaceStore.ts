@@ -105,6 +105,7 @@ interface AppState {
     span?: { startOffset: number; endOffset: number } | null
   ) => void;
   inspectView: (viewId: string) => void;
+  inspectEigeniusLayer: (layerId: string) => void;
   inspectorBack: () => void;
   closeInspector: () => void;
   setImpactHighlight: (claimIds: number[]) => void;
@@ -531,6 +532,23 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
     const cur = state.inspectorTarget;
     const sameTarget =
       cur !== null && cur.kind === "view" && cur.id === viewId;
+    set({
+      selectedClaimId: null,
+      selectedEvidenceId: null,
+      inspectorTarget: nextTarget,
+      inspectorHistory:
+        cur && !sameTarget
+          ? [...state.inspectorHistory.slice(-19), cur]
+          : state.inspectorHistory,
+    });
+  },
+
+  inspectEigeniusLayer: (layerId: string) => {
+    const state = get();
+    const nextTarget: InspectorTarget = { kind: "eigenius", layerId };
+    const cur = state.inspectorTarget;
+    const sameTarget =
+      cur !== null && cur.kind === "eigenius" && cur.layerId === layerId;
     set({
       selectedClaimId: null,
       selectedEvidenceId: null,

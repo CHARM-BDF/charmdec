@@ -10,11 +10,14 @@ import {
   PanelRightClose,
   Pencil,
   Check,
+  Layers,
 } from "lucide-react";
 import { summarizeLedger } from "../../../core/src/ops.ts";
 import { useWorkspaceStore } from "../stores/workspaceStore.ts";
+import { groupPromotionsByLayer } from "../lib/eigenius-ui.ts";
 import EvidenceGraph from "./workbench/EvidenceGraph.tsx";
 import CanvasTab from "./workbench/CanvasTab.tsx";
+import EigeniusTab from "./workbench/EigeniusTab.tsx";
 import ClaimsTab from "./workbench/ClaimsTab.tsx";
 import EvidenceTab from "./workbench/EvidenceTab.tsx";
 import ScriptsTab from "./workbench/ScriptsTab.tsx";
@@ -41,6 +44,7 @@ export default function WorkbenchPane() {
   const openAnnotationCount = (snapshot?.annotations || []).filter(
     a => a.status === "open"
   ).length;
+  const eigeniusLayerCount = groupPromotionsByLayer(snapshot?.promotions).length;
 
   const commitRename = async () => {
     setEditingName(false);
@@ -65,6 +69,12 @@ export default function WorkbenchPane() {
       label: "Notebook",
       count: snapshot?.views.length ?? 0,
       icon: <BookOpen size={13} />,
+    },
+    {
+      id: "eigenius",
+      label: "Eigenius",
+      count: eigeniusLayerCount,
+      icon: <Layers size={13} />,
     },
     {
       id: "claims",
@@ -228,6 +238,7 @@ export default function WorkbenchPane() {
       <div className="flex-1 min-h-0 overflow-hidden">
         {tab === "graph" && <EvidenceGraph />}
         {tab === "canvas" && <CanvasTab />}
+        {tab === "eigenius" && <EigeniusTab />}
         {tab === "claims" && <ClaimsTab />}
         {tab === "evidence" && <EvidenceTab />}
         {tab === "scripts" && <ScriptsTab />}

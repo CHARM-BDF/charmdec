@@ -18,6 +18,7 @@ import {
   STATUS_BORDER,
   statusLabel,
 } from "../../lib/epistemic-ui.ts";
+import { formatVerdictLabel, verdictBadgeStyle } from "../../lib/eigenius-ui.ts";
 import AnnotationBar from "./AnnotationBar.tsx";
 import type { ClaimKind, ClaimStatus, HydratedClaim } from "../../types.ts";
 
@@ -47,6 +48,7 @@ export default function ClaimsTab() {
   const showSuperseded = useWorkspaceStore(s => s.showSuperseded);
   const setShowSuperseded = useWorkspaceStore(s => s.setShowSuperseded);
   const focusClaim = useWorkspaceStore(s => s.focusClaim);
+  const inspectEigeniusLayer = useWorkspaceStore(s => s.inspectEigeniusLayer);
   const setImpactHighlight = useWorkspaceStore(s => s.setImpactHighlight);
   const retractClaim = useWorkspaceStore(s => s.retractClaim);
   const setRepairMode = useWorkspaceStore(s => s.setRepairMode);
@@ -195,12 +197,17 @@ export default function ClaimsTab() {
                       {statusLabel(claim.status)}
                     </span>
                     {claimPromo && (
-                      <span
-                        title={`Promoted to Eigenius (${claimPromo.branch} @ ${claimPromo.layerId.slice(0, 12)})`}
-                        className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800"
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          inspectEigeniusLayer(claimPromo.layerId);
+                        }}
+                        title={`Inspect Eigenius layer (${claimPromo.branch} @ ${claimPromo.layerId.slice(0, 12)})`}
+                        className={`text-[9px] font-semibold px-1.5 py-0.5 rounded border hover:brightness-95 ${verdictBadgeStyle(claimPromo.verdict)}`}
                       >
-                        Eigenius · {claimPromo.layerId.slice(0, 8)}
-                      </span>
+                        Eigenius · {formatVerdictLabel(claimPromo.verdict)}
+                      </button>
                     )}
                     {claim.claimedKind !== claim.effectiveKind && (
                       <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">

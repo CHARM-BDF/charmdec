@@ -304,7 +304,13 @@ export interface McpServerStatus {
   error?: string;
 }
 
-export type WorkbenchTab = "graph" | "canvas" | "claims" | "evidence" | "scripts";
+export type WorkbenchTab =
+  | "graph"
+  | "canvas"
+  | "eigenius"
+  | "claims"
+  | "evidence"
+  | "scripts";
 
 export type InspectorTarget =
   | { kind: "claim"; id: number }
@@ -313,4 +319,5 @@ export type InspectorTarget =
       id: number;
       span?: { startOffset: number; endOffset: number } | null;
     }
-  | { kind: "view"; id: string };
+  | { kind: "view"; id: string }
+  | { kind: "eigenius"; layerId: string };

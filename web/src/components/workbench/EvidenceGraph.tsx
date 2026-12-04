@@ -18,8 +18,17 @@ import {
   ShieldAlert,
   Ban,
   History,
+  Layers,
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
+import {
+  formatVerdictLabel,
+  groupPromotionsByLayer,
+  isFailedVerdict,
+  isVerifiedVerdict,
+  verdictBadgeStyle,
+  type EigeniusLayerSummary,
+} from "../../lib/eigenius-ui.ts";
 import type {
   BriefViewSpec,
   CanvasViewRecord,
@@ -31,10 +40,10 @@ import type {
   TableViewSpec,
 } from "../../types.ts";
 
-type GraphNodeKind = "evidence" | "claim" | "view";
+type GraphNodeKind = "evidence" | "claim" | "view" | "eigenius";
 
 interface GraphNode {
-  key: string; // "ev:0" | "cl:1" | "view:<id>"
+  key: string; // "ev:0" | "cl:1" | "view:<id>" | "eigenius:<layerId>"
   kind: GraphNodeKind;
   col: number;
   x: number;
@@ -44,13 +53,14 @@ interface GraphNode {
   evidence?: HydratedEvidence;
   claim?: HydratedClaim;
   view?: CanvasViewRecord;
+  eigeniusLayer?: EigeniusLayerSummary;
 }
 
 interface GraphEdge {
   id: string;
   from: string;
   to: string;
-  kind: "derives" | "grounds" | "premise" | "cites" | "supersedes";
+  kind: "derives" | "grounds" | "premise" | "cites" | "supersedes" | "promotes";
 }
 
 function extractViewRefs(view: CanvasViewRecord): {
@@ -138,11 +148,13 @@ export default function EvidenceGraph() {
   const focusEvidence = useWorkspaceStore(s => s.focusEvidence);
   const focusClaim = useWorkspaceStore(s => s.focusClaim);
   const inspectView = useWorkspaceStore(s => s.inspectView);
+  const inspectEigeniusLayer = useWorkspaceStore(s => s.inspectEigeniusLayer);
   const closeInspector = useWorkspaceStore(s => s.closeInspector);
   const setWorkbenchTab = useWorkspaceStore(s => s.setWorkbenchTab);
 
   const [showFailedEv, setShowFailedEv] = useState(false);
   const [showViewsCol, setShowViewsCol] = useState(true);
+  const [showEigeniusCol, setShowEigeniusCol] = useState(true);
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
 
   // Pan & Zoom state
@@ -216,6 +228,11 @@ export default function EvidenceGraph() {
     return map;
   }, [snapshot?.promotions]);
 
+  const eigeniusLayers = useMemo(
+    () => groupPromotionsByLayer(snapshot?.promotions),
+    [snapshot?.promotions]
+  );
+
   // Build layered DAG layout
   const { nodes, edges, colHeaders, graphWidth, graphHeight } = useMemo(() => {
     if (!snapshot) {
@@ -282,6 +299,9 @@ export default function EvidenceGraph() {
     const viewCol =
       maxClaimDepth >= 0 ? claimColOffset + maxClaimDepth + 1 : claimColOffset;
 
+    const visibleEigenius = showEigeniusCol ? eigeniusLayers : [];
+    const eigeniusCol = visibleViews.length > 0 ? viewCol + 1 : viewCol;
+
     // Geometry constants
     const EV_W = 228;
     const EV_H = 82;
@@ -289,6 +309,8 @@ export default function EvidenceGraph() {
     const CL_H = 104;
     const VW_W = 236;
     const VW_H = 84;
+    const EG_W = 252;
+    const EG_H = 106;
     const COL_GAP = 104;
     const ROW_GAP = 20;
     const HEADER_H = 44;
@@ -301,6 +323,7 @@ export default function EvidenceGraph() {
       colWidths.set(claimColOffset + d, CL_W);
     }
     if (visibleViews.length > 0) colWidths.set(viewCol, VW_W);
+    if (visibleEigenius.length > 0) colWidths.set(eigeniusCol, EG_W);
 
     const activeCols = [...colWidths.keys()].sort((a, b) => a - b);
     const colX = new Map<number, number>();
@@ -341,6 +364,7 @@ export default function EvidenceGraph() {
         evidence?: HydratedEvidence;
         claim?: HydratedClaim;
         view?: CanvasViewRecord;
+        eigeniusLayer?: EigeniusLayerSummary;
       }>,
       label: string
     ) => {
@@ -444,6 +468,21 @@ export default function EvidenceGraph() {
       );
     }
 
+    // Place Eigenius Kernel column
+    if (visibleEigenius.length > 0) {
+      placeColumn(
+        eigeniusCol,
+        visibleEigenius.map(layer => ({
+          key: `eigenius:${layer.layerId}`,
+          kind: "eigenius",
+          width: EG_W,
+          height: EG_H,
+          eigeniusLayer: layer,
+        })),
+        "Eigenius Kernel"
+      );
+    }
+
     // Vertically center shorter columns relative to the tallest column so curves look balanced!
     const colHeights = new Map<number, number>();
     let maxColBottom = HEADER_H + 120;
@@ -537,6 +576,35 @@ export default function EvidenceGraph() {
       }
     }
 
+    for (const layer of visibleEigenius) {
+      const targetKey = `eigenius:${layer.layerId}`;
+      const bridgedEvIds = new Set<number>();
+      for (const cid of layer.claimIds) {
+        if (nodeMap.has(`cl:${cid}`)) {
+          allEdges.push({
+            id: `pro:cl:${cid}->${targetKey}`,
+            from: `cl:${cid}`,
+            to: targetKey,
+            kind: "promotes",
+          });
+          const cl = claimById.get(cid);
+          if (cl?.evidenceId.tag === "present") {
+            bridgedEvIds.add(cl.evidenceId.id);
+          }
+        }
+      }
+      for (const eid of layer.evidenceIds) {
+        if (!bridgedEvIds.has(eid) && nodeMap.has(`ev:${eid}`)) {
+          allEdges.push({
+            id: `pro:ev:${eid}->${targetKey}`,
+            from: `ev:${eid}`,
+            to: targetKey,
+            kind: "promotes",
+          });
+        }
+      }
+    }
+
     return {
       nodes: allNodes,
       edges: allEdges,
@@ -544,7 +612,14 @@ export default function EvidenceGraph() {
       graphWidth: Math.max(760, curX - COL_GAP + 48),
       graphHeight: Math.max(420, maxColBottom + 64),
     };
-  }, [snapshot, effectiveShowFailed, showSuperseded, showViewsCol]);
+  }, [
+    snapshot,
+    effectiveShowFailed,
+    showSuperseded,
+    showViewsCol,
+    showEigeniusCol,
+    eigeniusLayers,
+  ]);
 
   const nodeByKey = useMemo(() => {
     const m = new Map<string, GraphNode>();
@@ -570,7 +645,13 @@ export default function EvidenceGraph() {
   useEffect(() => {
     fitToView();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [snapshot?.workspace.id, nodes.length, effectiveShowFailed, showViewsCol]);
+  }, [
+    snapshot?.workspace.id,
+    nodes.length,
+    effectiveShowFailed,
+    showViewsCol,
+    showEigeniusCol,
+  ]);
 
   // Determine active focus key (hover takes temporary precedence over selected inspector target)
   const selectedKey = useMemo(() => {
@@ -578,6 +659,8 @@ export default function EvidenceGraph() {
     if (inspectorTarget.kind === "evidence") return `ev:${inspectorTarget.id}`;
     if (inspectorTarget.kind === "claim") return `cl:${inspectorTarget.id}`;
     if (inspectorTarget.kind === "view") return `view:${inspectorTarget.id}`;
+    if (inspectorTarget.kind === "eigenius")
+      return `eigenius:${inspectorTarget.layerId}`;
     return null;
   }, [inspectorTarget]);
 
@@ -737,6 +820,16 @@ export default function EvidenceGraph() {
     if (edge.kind === "derives") return highlighted ? "#0d9488" : "#5eead4";
     if (edge.kind === "premise") return highlighted ? "#0284c7" : "#7dd3fc";
     if (edge.kind === "cites") return highlighted ? "#6366f1" : "#a5b4fc";
+    if (edge.kind === "promotes") {
+      const dst = nodeByKey.get(edge.to)?.eigeniusLayer;
+      if (isVerifiedVerdict(dst?.topVerdict)) {
+        return highlighted ? "#059669" : "#34d399";
+      }
+      if (isFailedVerdict(dst?.topVerdict)) {
+        return highlighted ? "#e11d48" : "#fda4af";
+      }
+      return highlighted ? "#4f46e5" : "#818cf8";
+    }
     if (edge.kind === "supersedes") return "#a1a1aa";
     // grounds: color by source evidence class
     const src = nodeByKey.get(edge.from)?.evidence;
@@ -778,6 +871,21 @@ export default function EvidenceGraph() {
           >
             <FileText size={12} />
             <span>Views ({snapshot.views.length})</span>
+          </button>
+        )}
+
+        {eigeniusLayers.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowEigeniusCol(v => !v)}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border shadow-sm backdrop-blur transition-colors ${
+              showEigeniusCol
+                ? "bg-violet-50/95 border-violet-300 text-violet-800 dark:bg-violet-950/80 dark:border-violet-800 dark:text-violet-300"
+                : "bg-white/90 border-zinc-200 text-zinc-600 dark:bg-zinc-900/90 dark:border-zinc-700 dark:text-zinc-300"
+            }`}
+          >
+            <Layers size={12} />
+            <span>Eigenius ({eigeniusLayers.length})</span>
           </button>
         )}
 
@@ -1072,13 +1180,11 @@ export default function EvidenceGraph() {
                       {promo && (
                         <span
                           title={`Promoted to Eigenius (${promo.branch} @ ${promo.layerId.slice(0, 12)})${promo.verdict ? ` · ${promo.verdict}` : ""}`}
-                          className={`px-1.5 py-0.2 rounded-full text-[9px] font-semibold border ${
-                            promo.verdict === "verified"
-                              ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800"
-                              : "bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800"
-                          }`}
+                          className={`px-1.5 py-0.2 rounded-full text-[9px] font-semibold border ${verdictBadgeStyle(promo.verdict)}`}
                         >
-                          {promo.verdict === "verified" ? "Verified" : "Eigenius"}
+                          {isVerifiedVerdict(promo.verdict)
+                            ? "Verified"
+                            : "Eigenius"}
                         </span>
                       )}
                       {isImpacted && (
@@ -1168,6 +1274,91 @@ export default function EvidenceGraph() {
                   </div>
                   <div className="text-xs font-semibold text-zinc-800 dark:text-zinc-100 line-clamp-2 leading-snug">
                     {v.title}
+                  </div>
+                </button>
+              );
+            }
+
+            if (node.kind === "eigenius" && node.eigeniusLayer) {
+              const layer = node.eigeniusLayer;
+              const verified = isVerifiedVerdict(layer.topVerdict);
+              const failed = isFailedVerdict(layer.topVerdict);
+              return (
+                <button
+                  key={node.key}
+                  data-graph-node
+                  type="button"
+                  onMouseEnter={() => setHoveredKey(node.key)}
+                  onMouseLeave={() => setHoveredKey(null)}
+                  onClick={e => {
+                    e.stopPropagation();
+                    inspectEigeniusLayer(layer.layerId);
+                  }}
+                  style={{
+                    left: node.x,
+                    top: node.y,
+                    width: node.width,
+                    height: node.height,
+                  }}
+                  className={`absolute text-left rounded-xl border px-3 py-2.5 shadow-sm transition-all duration-150 flex flex-col justify-between ${
+                    verified
+                      ? "bg-emerald-50/75 dark:bg-emerald-950/35 border-emerald-300 dark:border-emerald-800"
+                      : failed
+                        ? "bg-rose-50/75 dark:bg-rose-950/35 border-rose-300 dark:border-rose-800"
+                        : "bg-indigo-50/70 dark:bg-indigo-950/35 border-indigo-300/90 dark:border-indigo-800"
+                  } ${
+                    isSelected
+                      ? verified
+                        ? "ring-2 ring-emerald-500 shadow-md"
+                        : "ring-2 ring-indigo-500 shadow-md"
+                      : isHighlighted
+                        ? verified
+                          ? "ring-1 ring-emerald-400 shadow"
+                          : "ring-1 ring-indigo-400 shadow"
+                        : "hover:shadow-md hover:border-indigo-400 dark:hover:border-indigo-600"
+                  } ${isDimmed ? "opacity-25" : "opacity-100"}`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Layers
+                        size={13}
+                        className={
+                          verified
+                            ? "text-emerald-600 dark:text-emerald-400 flex-shrink-0"
+                            : failed
+                              ? "text-rose-600 dark:text-rose-400 flex-shrink-0"
+                              : "text-indigo-600 dark:text-indigo-400 flex-shrink-0"
+                        }
+                      />
+                      <span className="font-mono text-[11px] font-bold text-zinc-900 dark:text-zinc-100 truncate">
+                        {layer.branch}
+                      </span>
+                    </div>
+                    <span
+                      className={`text-[9px] font-semibold uppercase px-1.5 py-0.2 rounded-full border flex-shrink-0 ${verdictBadgeStyle(layer.topVerdict)}`}
+                    >
+                      {formatVerdictLabel(layer.topVerdict)}
+                    </span>
+                  </div>
+
+                  <div className="space-y-0.5">
+                    <div className="font-mono text-[11px] font-semibold text-zinc-700 dark:text-zinc-200 truncate">
+                      layer {layer.layerId.slice(0, 12)}…
+                    </div>
+                    <div className="text-[11px] text-zinc-600 dark:text-zinc-300 truncate">
+                      {layer.claimIds.length} claim
+                      {layer.claimIds.length !== 1 ? "s" : ""}
+                      {layer.evidenceIds.length > 0
+                        ? ` · ${layer.evidenceIds.length} evidence`
+                        : ""}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between text-[10px] text-zinc-500 dark:text-zinc-400">
+                    <span className="font-medium">Eigenius Kernel</span>
+                    <span className="font-mono">
+                      {layer.entries.length} linked
+                    </span>
                   </div>
                 </button>
               );
