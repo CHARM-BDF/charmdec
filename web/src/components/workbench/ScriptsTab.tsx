@@ -1,7 +1,22 @@
-import { useState } from "react";
-import { Play, Save, Sparkles, CheckCircle2, XCircle, Loader2 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  Play,
+  Save,
+  Sparkles,
+  CheckCircle2,
+  XCircle,
+  Loader2,
+  Code2,
+  ChevronDown,
+  ChevronRight,
+  Terminal,
+} from "lucide-react";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
-import type { HydratedEvidence } from "../../types.ts";
+import type {
+  HydratedEvidence,
+  ScriptRecord,
+  ScriptRunRecord,
+} from "../../types.ts";
 
 const STARTER_SCRIPT = `export async function run(ctx: any, params: { drug: string; gene: string }) {
   // 1. OBSERVE + DECLARE in parallel across connected MCP servers
@@ -19,9 +34,13 @@ const STARTER_SCRIPT = `export async function run(ctx: any, params: { drug: stri
   ]);
 
   // 2. DERIVE: pure capability-free QuickJS isolate (only explicit inputs allowed)
+  const deriveInputs: Record<string, any> = {};
+  if (drugInfo.value !== null) deriveInputs.drugInfo = drugInfo;
+  if (papers.value !== null) deriveInputs.papers = papers;
+
   const summary = await ctx.derive(
     "summarize-drug-gene",
-    { drugInfo, papers },
+    deriveInputs,
     ({ drugInfo, papers }) => {
       const dText = String(drugInfo || "");
       const pText = String(papers || "");
@@ -96,6 +115,301 @@ function generateScriptFromEvidence(evidence: HydratedEvidence[]): string {
   return lines.join("\n") + "\n";
 }
 
+function safeParseOutput(outputJson?: string): Record<string, unknown> | null {
+  if (!outputJson) return null;
+  try {
+    const parsed = JSON.parse(outputJson);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function formatSummaryPairs(
+  obj: Record<string, unknown>,
+  skipKeys: Set<string>
+): Array<[string, string]> {
+  const pairs: Array<[string, string]> = [];
+  for (const [k, v] of Object.entries(obj)) {
+    if (skipKeys.has(k) || k === "claim") continue;
+    if (v === null || v === undefined) continue;
+    if (Array.isArray(v)) {
+      if (v.length === 0) continue;
+      const preview =
+        v.length <= 3
+          ? v.map(String).join(", ")
+          : `${v.slice(0, 2).map(String).join(", ")} +${v.length - 2}`;
+      pairs.push([k, preview]);
+    } else if (typeof v === "object") {
+      continue;
+    } else {
+      pairs.push([k, String(v)]);
+    }
+    if (pairs.length >= 6) break;
+  }
+  return pairs;
+}
+
+function ProtocolCard({
+  script,
+  runs,
+  isRunningGlobal,
+  onRun,
+  onForkToScratchpad,
+  focusEvidence,
+  focusClaim,
+}: {
+  script: ScriptRecord;
+  runs: ScriptRunRecord[];
+  isRunningGlobal: boolean;
+  onRun: (
+    scriptId: string,
+    sourceTs: string,
+    params: Record<string, string>
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onForkToScratchpad: (script: ScriptRecord) => void;
+  focusEvidence: (id: number, span?: null) => void;
+  focusClaim: (id: number, jumpToEvidence?: boolean) => void;
+}) {
+  const [values, setValues] = useState<Record<string, string>>(() => {
+    const init: Record<string, string> = {};
+    for (const p of script.params) init[p.name] = p.defaultValue ?? "";
+    return init;
+  });
+  const [showCode, setShowCode] = useState(false);
+  const [runningSelf, setRunningSelf] = useState(false);
+  const [feedback, setFeedback] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setValues(prev => {
+      const next: Record<string, string> = {};
+      for (const p of script.params) {
+        next[p.name] = prev[p.name] ?? p.defaultValue ?? "";
+      }
+      return next;
+    });
+  }, [script.id, script.params]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRunningSelf(true);
+    setFeedback(null);
+    const res = await onRun(script.id, script.sourceTs, values);
+    setRunningSelf(false);
+    if (!res.ok) {
+      setFeedback({ ok: false, message: res.error || "Run failed" });
+    } else {
+      setFeedback({ ok: true, message: "Completed — added to ledger." });
+    }
+  };
+
+  const paramKeys = useMemo(
+    () => new Set(script.params.map(p => p.name)),
+    [script.params]
+  );
+
+  return (
+    <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 overflow-hidden">
+      <form onSubmit={handleSubmit} className="p-4 space-y-3.5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                {script.name}
+              </h3>
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400">
+                QuickJS
+              </span>
+            </div>
+            {script.description && (
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                {script.description}
+              </p>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowCode(v => !v)}
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-[11px] font-medium text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+            >
+              {showCode ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+              Code
+            </button>
+            <button
+              type="submit"
+              disabled={isRunningGlobal}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-teal-600 text-white text-xs font-medium hover:bg-teal-700 disabled:opacity-50 transition-colors"
+            >
+              {runningSelf ? (
+                <Loader2 size={12} className="animate-spin" />
+              ) : (
+                <Play size={12} />
+              )}
+              Run
+            </button>
+          </div>
+        </div>
+
+        {script.params.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            {script.params.map(p => (
+              <label key={p.name} className="block space-y-1">
+                <span className="block text-[10px] font-medium uppercase tracking-wider text-zinc-400">
+                  {p.name}
+                </span>
+                <input
+                  type="text"
+                  value={values[p.name] ?? ""}
+                  onChange={e =>
+                    setValues(prev => ({ ...prev, [p.name]: e.target.value }))
+                  }
+                  placeholder={p.defaultValue || p.description || p.name}
+                  className="w-full rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
+                />
+              </label>
+            ))}
+          </div>
+        )}
+
+        {feedback && (
+          <div
+            className={`text-[11px] px-2.5 py-1.5 rounded-md border ${
+              feedback.ok
+                ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-700 dark:text-emerald-300"
+                : "bg-red-500/10 border-red-500/20 text-red-700 dark:text-red-300"
+            }`}
+          >
+            {feedback.message}
+          </div>
+        )}
+      </form>
+
+      {showCode && (
+        <div className="border-t border-zinc-200 dark:border-zinc-800 bg-zinc-950 px-4 py-3 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">
+              TypeScript · QuickJS-WASM
+            </span>
+            <button
+              type="button"
+              onClick={() => onForkToScratchpad(script)}
+              className="text-[11px] text-teal-400 hover:text-teal-300 font-medium"
+            >
+              Open in Scratchpad
+            </button>
+          </div>
+          <pre className="text-[11px] font-mono text-zinc-200 leading-relaxed overflow-x-auto max-h-72">
+            {script.sourceTs}
+          </pre>
+        </div>
+      )}
+
+      {runs.length > 0 && (
+        <div className="border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-950/40 divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
+          {runs.map(r => {
+            const parsed = safeParseOutput(r.outputJson);
+            const summaryPairs = parsed
+              ? formatSummaryPairs(parsed, paramKeys)
+              : [];
+            const paramEntries = Object.entries(r.params || {});
+
+            return (
+              <div key={r.id} className="px-4 py-2.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 flex-wrap min-w-0">
+                    {r.status === "success" ? (
+                      <CheckCircle2
+                        size={13}
+                        className="text-emerald-500 shrink-0"
+                      />
+                    ) : (
+                      <XCircle size={13} className="text-red-500 shrink-0" />
+                    )}
+                    {paramEntries.length > 0 ? (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {paramEntries.map(([k, v]) => (
+                          <span
+                            key={k}
+                            className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200"
+                          >
+                            <span className="text-zinc-400">{k}:</span>
+                            <span className="font-medium">{String(v)}</span>
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="text-[11px] text-zinc-500">Run</span>
+                    )}
+                    <span className="text-[10px] font-mono text-zinc-400">
+                      {r.durationMs}ms
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {r.claimIds.map(id => (
+                      <button
+                        key={`c-${id}`}
+                        type="button"
+                        onClick={() => focusClaim(id, false)}
+                        className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 font-mono text-[10px] font-semibold hover:bg-sky-500/25"
+                      >
+                        C{id + 1}
+                      </button>
+                    ))}
+                    {r.evidenceIds.map(id => (
+                      <button
+                        key={`e-${id}`}
+                        type="button"
+                        onClick={() => focusEvidence(id, null)}
+                        className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-mono text-[10px] font-semibold hover:bg-emerald-500/25"
+                      >
+                        E{id + 1}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {r.error && (
+                  <div className="text-[11px] font-mono text-red-600 dark:text-red-400">
+                    {r.error}
+                  </div>
+                )}
+
+                {summaryPairs.length > 0 ? (
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-zinc-600 dark:text-zinc-400 pl-5">
+                    {summaryPairs.map(([k, v]) => (
+                      <span key={k}>
+                        <span className="text-zinc-400">{k}: </span>
+                        <span className="font-mono text-zinc-800 dark:text-zinc-200">
+                          {v}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  r.outputJson && (
+                    <pre className="text-[10px] font-mono text-zinc-600 dark:text-zinc-400 bg-white dark:bg-zinc-950 rounded p-2 overflow-x-auto max-h-24 ml-5">
+                      {r.outputJson}
+                    </pre>
+                  )
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function ScriptsTab() {
   const snapshot = useWorkspaceStore(s => s.snapshot);
   const isRunning = useWorkspaceStore(s => s.isRunningScript);
@@ -104,14 +418,36 @@ export default function ScriptsTab() {
   const focusEvidence = useWorkspaceStore(s => s.focusEvidence);
   const focusClaim = useWorkspaceStore(s => s.focusClaim);
 
+  const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const [sourceTs, setSourceTs] = useState(STARTER_SCRIPT);
   const [paramsText, setParamsText] = useState(
     '{\n  "drug": "enzalutamide",\n  "gene": "TMPRSS2"\n}'
   );
   const [scriptName, setScriptName] = useState("");
+  const [scriptDescription, setScriptDescription] = useState("");
   const [runFeedback, setRunFeedback] = useState<string | null>(null);
 
   if (!snapshot) return null;
+
+  const savedScriptIds = new Set(snapshot.scripts.map(s => s.id));
+  const runsByScriptId = new Map<string, ScriptRunRecord[]>();
+  const adhocRuns: ScriptRunRecord[] = [];
+  for (const r of snapshot.scriptRuns) {
+    if (r.scriptId && savedScriptIds.has(r.scriptId)) {
+      const list = runsByScriptId.get(r.scriptId) ?? [];
+      list.push(r);
+      runsByScriptId.set(r.scriptId, list);
+    } else {
+      adhocRuns.push(r);
+    }
+  }
+
+  const hasValidMcpEvidence = snapshot.evidence.some(
+    e =>
+      e.status === "valid" &&
+      e.meta.runtime === "mcp" &&
+      (e.toolClass === "observation" || e.toolClass === "literature")
+  );
 
   const parseParams = (): Record<string, unknown> | null => {
     try {
@@ -122,7 +458,7 @@ export default function ScriptsTab() {
     }
   };
 
-  const handleRun = async () => {
+  const handleRunScratchpad = async () => {
     const params = parseParams();
     if (!params) return;
     setRunFeedback(null);
@@ -134,16 +470,18 @@ export default function ScriptsTab() {
     }
   };
 
-  const handleSave = async () => {
+  const handleSaveScratchpad = async () => {
     if (!scriptName.trim()) {
-      setRunFeedback("Enter a script name to save.");
+      setRunFeedback("Enter a protocol name to save.");
       return;
     }
     const params = parseParams();
     if (!params) return;
     await saveScript({
       name: scriptName.trim(),
-      description: "Saved Epistemic Code-Mode script",
+      description:
+        scriptDescription.trim() ||
+        "Parameterized Epistemic Code-Mode protocol",
       params: Object.keys(params).map(k => ({
         name: k,
         description: k,
@@ -153,189 +491,275 @@ export default function ScriptsTab() {
     });
     setRunFeedback(`Saved "${scriptName.trim()}".`);
     setScriptName("");
+    setScriptDescription("");
+  };
+
+  const handleForkToScratchpad = (sc: ScriptRecord) => {
+    setSourceTs(sc.sourceTs);
+    const defaults: Record<string, string> = {};
+    for (const p of sc.params) defaults[p.name] = p.defaultValue || "";
+    setParamsText(JSON.stringify(defaults, null, 2));
+    setScriptName(`${sc.name} (copy)`);
+    setScriptDescription(sc.description || "");
+    setScratchpadOpen(true);
   };
 
   return (
-    <div className="h-full overflow-y-auto p-3.5 space-y-4 text-xs">
-      <div className="space-y-2">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="font-semibold text-zinc-700 dark:text-zinc-200">
-            Epistemic Code-Mode Editor (QuickJS-WASM)
-          </div>
-          <div className="flex items-center gap-1.5">
-            {snapshot.evidence.some(
-              e => e.status === "valid" && e.meta.runtime === "mcp"
-            ) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSourceTs(generateScriptFromEvidence(snapshot.evidence));
-                  setParamsText("{}");
-                  setRunFeedback(
-                    "Generated replay script from valid MCP calls in this workspace."
-                  );
-                }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 font-medium hover:bg-zinc-50 dark:hover:bg-zinc-800"
-              >
-                <Sparkles size={12} className="text-teal-500" />
-                Generate from Workspace
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={isRunning}
-              onClick={handleRun}
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-teal-600 text-white font-medium hover:bg-teal-700 disabled:opacity-50"
-            >
-              {isRunning ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
-              Run Script
-            </button>
-          </div>
-        </div>
+    <div className="h-full overflow-y-auto px-5 py-5">
+      <div className="max-w-4xl mx-auto space-y-6">
+        {/* Saved Protocols (Primary) */}
+        {snapshot.scripts.length > 0 ? (
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                Protocols ({snapshot.scripts.length})
+              </div>
+              <span className="text-[11px] text-zinc-400">
+                Deterministic replay · zero LLM drift
+              </span>
+            </div>
 
-        <textarea
-          value={sourceTs}
-          onChange={e => setSourceTs(e.target.value)}
-          rows={13}
-          spellCheck={false}
-          className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-950 text-zinc-100 p-2.5 font-mono text-[11px] leading-relaxed focus:outline-none focus:ring-2 focus:ring-teal-500/40"
-        />
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <div>
-            <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
-              Parameters (JSON)
-            </label>
-            <textarea
-              value={paramsText}
-              onChange={e => setParamsText(e.target.value)}
-              rows={3}
-              spellCheck={false}
-              className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 p-2 font-mono text-[11px]"
-            />
-          </div>
-
-          <div className="flex flex-col justify-end gap-1.5">
-            <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-              Save to Workspace Deck
-            </label>
-            <div className="flex gap-1.5">
-              <input
-                value={scriptName}
-                onChange={e => setScriptName(e.target.value)}
-                placeholder="e.g. normalize-and-rank"
-                className="flex-1 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2 py-1.5 text-xs"
+            {snapshot.scripts.map(sc => (
+              <ProtocolCard
+                key={sc.id}
+                script={sc}
+                runs={runsByScriptId.get(sc.id) ?? []}
+                isRunningGlobal={isRunning}
+                onRun={(scriptId, src, params) =>
+                  runScript({ scriptId, sourceTs: src, params })
+                }
+                onForkToScratchpad={handleForkToScratchpad}
+                focusEvidence={focusEvidence}
+                focusClaim={focusClaim}
               />
+            ))}
+          </section>
+        ) : (
+          <section className="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800 bg-white/60 dark:bg-zinc-900/30 p-6 text-center space-y-3">
+            <div className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-500">
+              <Code2 size={16} />
+            </div>
+            <div className="space-y-1 max-w-md mx-auto">
+              <h3 className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
+                No saved protocols yet
+              </h3>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                Ask your AI agent to save a parameterized protocol via{" "}
+                <code className="font-mono text-[11px] px-1 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800">
+                  charmdec_run_script
+                </code>{" "}
+                so you can sweep new drugs or genes with one click.
+              </p>
+            </div>
+            <div className="flex items-center justify-center gap-2 pt-1">
+              {hasValidMcpEvidence && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSourceTs(generateScriptFromEvidence(snapshot.evidence));
+                    setParamsText("{}");
+                    setRunFeedback(
+                      "Generated replay script from valid MCP calls in this workspace."
+                    );
+                    setScratchpadOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800"
+                >
+                  <Sparkles size={12} className="text-teal-500" />
+                  Generate Replay from Workspace
+                </button>
+              )}
               <button
                 type="button"
-                onClick={handleSave}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 font-medium"
+                onClick={() => setScratchpadOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
               >
-                <Save size={12} />
-                Save
+                <Terminal size={12} />
+                Open Scratchpad
               </button>
             </div>
-          </div>
-        </div>
-
-        {runFeedback && (
-          <div className="rounded-md px-2.5 py-1.5 bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-[11px]">
-            {runFeedback}
-          </div>
+          </section>
         )}
-      </div>
 
-      {/* Saved scripts */}
-      {snapshot.scripts.length > 0 && (
-        <div className="space-y-1.5">
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-            Saved Scripts ({snapshot.scripts.length})
-          </div>
-          {snapshot.scripts.map(sc => (
-            <div
-              key={sc.id}
-              className="flex items-center justify-between rounded-lg border border-zinc-200 dark:border-zinc-800 px-2.5 py-1.5 bg-white dark:bg-zinc-900/60"
-            >
-              <div>
-                <div className="font-medium">{sc.name}</div>
-                <div className="text-[10px] text-zinc-400 font-mono">
-                  params: {sc.params.map(p => p.name).join(", ") || "none"}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setSourceTs(sc.sourceTs);
-                  const defaults: Record<string, string> = {};
-                  for (const p of sc.params) defaults[p.name] = p.defaultValue || "";
-                  setParamsText(JSON.stringify(defaults, null, 2));
-                }}
-                className="px-2 py-1 rounded border border-zinc-200 dark:border-zinc-700 text-[10px] hover:bg-zinc-100 dark:hover:bg-zinc-800"
-              >
-                Load
-              </button>
+        {/* Ad-hoc runs (not linked to a saved protocol) */}
+        {adhocRuns.length > 0 && (
+          <section className="space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              Ad-hoc Runs ({adhocRuns.length})
             </div>
-          ))}
-        </div>
-      )}
-
-      {/* Script run history */}
-      {snapshot.scriptRuns.length > 0 && (
-        <div className="space-y-1.5">
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-            Recent Runs ({snapshot.scriptRuns.length})
-          </div>
-          {snapshot.scriptRuns.map(r => (
-            <div
-              key={r.id}
-              className="rounded-lg border border-zinc-200 dark:border-zinc-800 p-2 bg-white dark:bg-zinc-900/60 space-y-1"
-            >
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5">
-                  {r.status === "success" ? (
-                    <CheckCircle2 size={12} className="text-emerald-500" />
-                  ) : (
-                    <XCircle size={12} className="text-red-500" />
+            <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
+              {adhocRuns.map(r => (
+                <div key={r.id} className="px-4 py-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      {r.status === "success" ? (
+                        <CheckCircle2 size={13} className="text-emerald-500" />
+                      ) : (
+                        <XCircle size={13} className="text-red-500" />
+                      )}
+                      <span className="font-mono text-[11px] text-zinc-500">
+                        {r.durationMs}ms
+                      </span>
+                      {Object.keys(r.params || {}).length > 0 && (
+                        <span className="font-mono text-[10px] text-zinc-400">
+                          {JSON.stringify(r.params)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1 flex-wrap">
+                      {r.claimIds.map(id => (
+                        <button
+                          key={`c-${id}`}
+                          type="button"
+                          onClick={() => focusClaim(id, false)}
+                          className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 font-mono text-[10px] font-semibold"
+                        >
+                          C{id + 1}
+                        </button>
+                      ))}
+                      {r.evidenceIds.map(id => (
+                        <button
+                          key={`e-${id}`}
+                          type="button"
+                          onClick={() => focusEvidence(id, null)}
+                          className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-mono text-[10px] font-semibold"
+                        >
+                          E{id + 1}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {r.error && (
+                    <div className="text-[11px] font-mono text-red-500">
+                      {r.error}
+                    </div>
                   )}
-                  <span className="font-mono text-[10px] text-zinc-500">
-                    {r.durationMs}ms
-                  </span>
+                  {r.outputJson && (
+                    <pre className="text-[10px] font-mono text-zinc-600 dark:text-zinc-400 bg-zinc-50 dark:bg-zinc-950 rounded p-2 overflow-x-auto max-h-24">
+                      {r.outputJson}
+                    </pre>
+                  )}
                 </div>
-                <div className="flex items-center gap-1 flex-wrap">
-                  {r.evidenceIds.map(id => (
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Collapsible Custom Script Scratchpad */}
+        <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setScratchpadOpen(v => !v)}
+            className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800/50 transition-colors"
+          >
+            <span className="inline-flex items-center gap-2">
+              {scratchpadOpen ? (
+                <ChevronDown size={13} />
+              ) : (
+                <ChevronRight size={13} />
+              )}
+              <Terminal size={13} className="text-zinc-400" />
+              Custom Script Scratchpad
+            </span>
+            <span className="text-[10px] font-mono text-zinc-400">
+              QuickJS-WASM
+            </span>
+          </button>
+
+          {scratchpadOpen && (
+            <div className="border-t border-zinc-200 dark:border-zinc-800 p-4 space-y-3 text-xs">
+              <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                {hasValidMcpEvidence && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSourceTs(generateScriptFromEvidence(snapshot.evidence));
+                      setParamsText("{}");
+                      setRunFeedback(
+                        "Generated replay script from valid MCP calls in this workspace."
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 font-medium hover:bg-zinc-50 dark:hover:bg-zinc-800"
+                  >
+                    <Sparkles size={12} className="text-teal-500" />
+                    Generate from Workspace
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={isRunning}
+                  onClick={handleRunScratchpad}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-teal-600 text-white font-medium hover:bg-teal-700 disabled:opacity-50"
+                >
+                  {isRunning ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <Play size={12} />
+                  )}
+                  Run Script
+                </button>
+              </div>
+
+              <textarea
+                value={sourceTs}
+                onChange={e => setSourceTs(e.target.value)}
+                rows={13}
+                spellCheck={false}
+                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-950 text-zinc-100 p-2.5 font-mono text-[11px] leading-relaxed focus:outline-none focus:ring-2 focus:ring-teal-500/40"
+              />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
+                    Parameters (JSON)
+                  </label>
+                  <textarea
+                    value={paramsText}
+                    onChange={e => setParamsText(e.target.value)}
+                    rows={3}
+                    spellCheck={false}
+                    className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 p-2 font-mono text-[11px]"
+                  />
+                </div>
+
+                <div className="flex flex-col justify-end gap-1.5">
+                  <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                    Save as Protocol
+                  </label>
+                  <input
+                    value={scriptDescription}
+                    onChange={e => setScriptDescription(e.target.value)}
+                    placeholder="Short description (optional)"
+                    className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2 py-1.5 text-xs"
+                  />
+                  <div className="flex gap-1.5">
+                    <input
+                      value={scriptName}
+                      onChange={e => setScriptName(e.target.value)}
+                      placeholder="e.g. Drug-Target Audit"
+                      className="flex-1 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2 py-1.5 text-xs"
+                    />
                     <button
-                      key={id}
                       type="button"
-                      onClick={() => focusEvidence(id, null)}
-                      className="px-1 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-mono text-[9px] font-semibold"
+                      onClick={handleSaveScratchpad}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 font-medium"
                     >
-                      E{id + 1}
+                      <Save size={12} />
+                      Save
                     </button>
-                  ))}
-                  {r.claimIds.map(id => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => focusClaim(id, false)}
-                      className="px-1 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 font-mono text-[9px] font-semibold"
-                    >
-                      C{id + 1}
-                    </button>
-                  ))}
+                  </div>
                 </div>
               </div>
-              {r.error && (
-                <div className="text-[10px] text-red-500 font-mono">{r.error}</div>
-              )}
-              {r.outputJson && (
-                <pre className="text-[10px] font-mono text-zinc-600 dark:text-zinc-400 bg-zinc-50 dark:bg-zinc-950 rounded p-1.5 overflow-x-auto max-h-24">
-                  {r.outputJson}
-                </pre>
+
+              {runFeedback && (
+                <div className="rounded-md px-2.5 py-1.5 bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-[11px]">
+                  {runFeedback}
+                </div>
               )}
             </div>
-          ))}
-        </div>
-      )}
+          )}
+        </section>
+      </div>
     </div>
   );
 }

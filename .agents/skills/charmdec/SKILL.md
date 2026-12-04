@@ -41,6 +41,17 @@ dumping long walls of raw tool JSON into chat.
    - For multi-step joins, filtering, statistics, or fan-out across multiple
      candidates, run a QuickJS-WASM script via `charmdec_run_script` (use
      `ctx.observe(...)`, `ctx.declare(...)`, and `ctx.derive(...)`).
+   - **Populate reusable protocols for the user:** Whenever an investigation
+     establishes a repeatable lookup/audit pattern (e.g., checking a candidate
+     drug against a target gene and indication), parameterize it via
+     `charmdec_run_script` with `saveAs: { name, description }` and clean
+     `params`. It appears as a 1-click **Protocol Card** in the UI's `Scripts`
+     tab so the user can sweep new candidates with zero LLM drift.
+     - Keep `ctx.derive` callbacks strictly pure (they run in a fresh
+       capability-free isolate that only sees its explicit `inputs` object — no
+       outer closures over `params`).
+     - Guard optional handles (`if (h.value !== null) deriveInputs.x = h`)
+       because empty tool results cannot feed `ctx.derive`.
    - **Never hide failures:** If a tool returns `status: "error"` or `"empty"`,
      record it as a Coverage Gap in the Canvas brief rather than silently
      skipping it.

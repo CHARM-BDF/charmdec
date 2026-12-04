@@ -108,6 +108,7 @@ export default function WorkbenchPane() {
     {
       id: "scripts",
       label: "Scripts",
+      count: snapshot?.scripts.length || undefined,
       icon: <Code2 size={13} />,
     },
   ];
