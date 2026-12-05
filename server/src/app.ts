@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import express from "express";
 import cors from "cors";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -76,6 +78,10 @@ export interface AppDeps {
   mcp: MCPManager;
   bus?: WorkspaceEventBus;
   llmService?: LLMService;
+  /** Optional directory containing built frontend assets (e.g. `web/dist`). */
+  webDistDir?: string;
+  /** Optional bearer token required on `/mcp` (`Authorization: Bearer <token>`). */
+  mcpToken?: string;
 }
 
 export function createApp(deps: AppDeps): express.Express {
@@ -83,8 +89,10 @@ export function createApp(deps: AppDeps): express.Express {
   const bus = deps.bus ?? new WorkspaceEventBus();
   const llmService = deps.llmService ?? new LLMService();
   const orchestrator = new ChatOrchestrator(store, mcp);
+  const mcpToken = deps.mcpToken?.trim() || "";
 
   const app = express();
+  app.set("trust proxy", 1);
   app.use(cors());
   app.use(express.json({ limit: "10mb" }));
 
@@ -99,6 +107,17 @@ export function createApp(deps: AppDeps): express.Express {
   // -------------------------------------------------------------------------
 
   app.post("/mcp", async (req, res) => {
+    if (mcpToken) {
+      const auth = req.headers.authorization || "";
+      if (auth !== `Bearer ${mcpToken}`) {
+        res.status(401).json({
+          jsonrpc: "2.0",
+          error: { code: -32001, message: "Unauthorized: valid Bearer token required" },
+          id: null,
+        });
+        return;
+      }
+    }
     try {
       const mcpServer = createCharmDecMcpServer({ store, mcp, bus });
       const transport = new StreamableHTTPServerTransport({
@@ -123,6 +142,20 @@ export function createApp(deps: AppDeps): express.Express {
         });
       }
     }
+  });
+
+  // Stateless Streamable HTTP MCP: reject GET/DELETE cleanly with 405 so remote
+  // MCP clients never hang waiting on an unsupported SSE GET stream.
+  app.all("/mcp", (_req, res) => {
+    res.setHeader("Allow", "POST");
+    res.status(405).json({
+      jsonrpc: "2.0",
+      error: {
+        code: -32000,
+        message: "Method Not Allowed: stateless /mcp endpoint accepts POST only",
+      },
+      id: null,
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -619,6 +652,20 @@ export function createApp(deps: AppDeps): express.Express {
   app.get("/api/models", (_req, res) => {
     res.json(DEFAULT_MODELS);
   });
+
+  // -------------------------------------------------------------------------
+  // Production static frontend serving (`web/dist`) — single-port hosting
+  // -------------------------------------------------------------------------
+  if (deps.webDistDir && fs.existsSync(path.join(deps.webDistDir, "index.html"))) {
+    app.use(express.static(deps.webDistDir));
+    app.get("*", (req, res, next) => {
+      if (req.path.startsWith("/api") || req.path === "/mcp") {
+        next();
+        return;
+      }
+      res.sendFile(path.join(deps.webDistDir!, "index.html"));
+    });
+  }
 
   return app;
 }

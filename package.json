@@ -9,6 +9,8 @@
     "dev": "npm run dev:server & npm run dev:web",
     "dev:server": "cd server && npm run dev",
     "dev:web": "cd web && npm run dev",
+    "start": "cd server && npm run start",
+    "build": "npm run build:web",
     "mcp": "cd server && npm run mcp",
     "build:web": "cd web && npm run build",
     "test:core": "tsx --test core/test/ledger.test.ts",
