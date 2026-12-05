@@ -157,7 +157,7 @@ function GentzenNode({
     const isHovered = hoveredClaimId === claim.id;
 
     return (
-      <div className="inline-flex flex-col items-center max-w-[290px]">
+      <div className="inline-flex flex-col items-center min-w-[220px] max-w-[290px] shrink-0">
         {/* Grounding line above leaf */}
         {ev && (
           <div className="w-full flex flex-col items-center mb-1">
@@ -522,7 +522,7 @@ export default function ProofsTab() {
 
   return (
     <div className="h-full overflow-y-auto bg-white dark:bg-zinc-950">
-      <div className="max-w-5xl mx-auto px-8 py-7 space-y-12">
+      <div className="max-w-7xl mx-auto px-6 py-7 space-y-12">
         {/* Quiet What-If Mode Toggle */}
         <div className="flex items-center justify-end -mb-6">
           <button
@@ -574,25 +574,27 @@ export default function ProofsTab() {
                 )}
               </div>
 
-              {/* Centered scrollable Gentzen proof tree */}
-              <div className="overflow-x-auto pb-2 flex justify-center">
-                <GentzenNode
-                  claim={root}
-                  claimsById={claimsById}
-                  evById={evById}
-                  promoByClaimId={promoByClaimId}
-                  sim={sim}
-                  whatIfMode={whatIfMode}
-                  hoveredClaimId={hoveredId}
-                  onHoverClaim={id =>
-                    setHoveredByRoot(prev => ({ ...prev, [root.id]: id }))
-                  }
-                  onInspectClaim={id => focusClaim(id, false)}
-                  onInspectEvidence={(id, span) => focusEvidence(id, span)}
-                  onToggleWhatIfClaim={toggleWhatIfClaim}
-                  onToggleWhatIfEvidence={toggleWhatIfEvidence}
-                  onInspectLayer={inspectEigeniusLayer}
-                />
+              {/* Centered scrollable Gentzen proof tree (w-max inner prevents left-edge flex clipping) */}
+              <div className="overflow-x-auto pb-3">
+                <div className="w-max min-w-full flex justify-center px-2">
+                  <GentzenNode
+                    claim={root}
+                    claimsById={claimsById}
+                    evById={evById}
+                    promoByClaimId={promoByClaimId}
+                    sim={sim}
+                    whatIfMode={whatIfMode}
+                    hoveredClaimId={hoveredId}
+                    onHoverClaim={id =>
+                      setHoveredByRoot(prev => ({ ...prev, [root.id]: id }))
+                    }
+                    onInspectClaim={id => focusClaim(id, false)}
+                    onInspectEvidence={(id, span) => focusEvidence(id, span)}
+                    onToggleWhatIfClaim={toggleWhatIfClaim}
+                    onToggleWhatIfEvidence={toggleWhatIfEvidence}
+                    onInspectLayer={inspectEigeniusLayer}
+                  />
+                </div>
               </div>
 
               {/* Single-line quiet footnote: shows verbatim quote on hover, or formal rule formula at rest */}
