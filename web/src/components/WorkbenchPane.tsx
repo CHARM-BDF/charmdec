@@ -15,11 +15,14 @@ import {
   Sigma,
   FlaskConical,
   X,
+  ChevronDown,
+  ChevronUp,
 } from "lucide-react";
 import { summarizeLedger } from "../../../core/src/ops.ts";
 import { useWorkspaceStore } from "../stores/workspaceStore.ts";
 import { groupPromotionsByLayer } from "../lib/eigenius-ui.ts";
 import { simulateRetractions } from "../lib/whatif.ts";
+import WhatIfImpactList, { type ImpactClaimEntry } from "./WhatIfImpactList.tsx";
 import EvidenceGraph from "./workbench/EvidenceGraph.tsx";
 import ProofsTab from "./workbench/ProofsTab.tsx";
 import CanvasTab from "./workbench/CanvasTab.tsx";
@@ -44,6 +47,12 @@ export default function WorkbenchPane() {
   const toggleWhatIfEvidence = useWorkspaceStore(s => s.toggleWhatIfEvidence);
   const toggleWhatIfClaim = useWorkspaceStore(s => s.toggleWhatIfClaim);
   const clearWhatIf = useWorkspaceStore(s => s.clearWhatIf);
+  const focusClaim = useWorkspaceStore(s => s.focusClaim);
+  const focusEvidence = useWorkspaceStore(s => s.focusEvidence);
+  const inspectEigeniusLayer = useWorkspaceStore(s => s.inspectEigeniusLayer);
+  const setImpactHighlight = useWorkspaceStore(s => s.setImpactHighlight);
+
+  const [whatIfExpanded, setWhatIfExpanded] = useState(true);
 
   const whatIfSim = useMemo(
     () =>
@@ -58,6 +67,73 @@ export default function WorkbenchPane() {
     [snapshot, whatIfEvidenceIds, whatIfClaimIds]
   );
 
+  const eigeniusLayers = useMemo(
+    () => groupPromotionsByLayer(snapshot?.promotions),
+    [snapshot?.promotions]
+  );
+
+  const { brokenClaimItems, cascadedEvidence, invalidatedLayers } = useMemo(() => {
+    if (!snapshot || !whatIfSim?.isActive) {
+      return {
+        brokenClaimItems: [] as ImpactClaimEntry[],
+        cascadedEvidence: [] as typeof snapshot extends null
+          ? never[]
+          : NonNullable<typeof snapshot>["evidence"],
+        invalidatedLayers: [] as typeof eigeniusLayers,
+      };
+    }
+
+    const claimsById = new Map(snapshot.claims.map(c => [c.id, c]));
+    const evById = new Map(snapshot.evidence.map(e => [e.id, e]));
+    const layersById = new Map(eigeniusLayers.map(l => [l.layerId, l]));
+
+    const brokenClaimItems: ImpactClaimEntry[] = Array.from(
+      whatIfSim.brokenClaimIds
+    )
+      .sort((a, b) => a - b)
+      .flatMap(id => {
+        const claim = claimsById.get(id);
+        if (!claim) return [];
+        return [
+          {
+            claim,
+            simulatedStatus: whatIfSim.simulatedClaimStatus.get(id),
+            isDirect: whatIfSim.simulatedClaimIds.has(id),
+          },
+        ];
+      });
+
+    const cascadedEvidence = Array.from(whatIfSim.brokenEvidenceIds)
+      .filter(id => !whatIfSim.simulatedEvidenceIds.has(id))
+      .sort((a, b) => a - b)
+      .flatMap(id => {
+        const ev = evById.get(id);
+        return ev ? [ev] : [];
+      });
+
+    const invalidatedLayers = Array.from(whatIfSim.invalidatedLayerIds).map(
+      layerId =>
+        layersById.get(layerId) ?? {
+          layerId,
+          branch: "main",
+          entries: [],
+          claimIds: [],
+          evidenceIds: [],
+          workspaceEntries: [],
+          verdicts: [],
+          latestCreatedAt: "",
+        }
+    );
+
+    return { brokenClaimItems, cascadedEvidence, invalidatedLayers };
+  }, [snapshot, whatIfSim, eigeniusLayers]);
+
+  useEffect(() => {
+    if (!whatIfSim?.isActive) {
+      setWhatIfExpanded(true);
+    }
+  }, [whatIfSim?.isActive]);
+
   const [editingName, setEditingName] = useState(false);
   const [draftName, setDraftName] = useState("");
 
@@ -70,7 +146,7 @@ export default function WorkbenchPane() {
   const openAnnotationCount = (snapshot?.annotations || []).filter(
     a => a.status === "open"
   ).length;
-  const eigeniusLayerCount = groupPromotionsByLayer(snapshot?.promotions).length;
+  const eigeniusLayerCount = eigeniusLayers.length;
   const derivedProofCount = (snapshot?.claims || []).filter(
     c =>
       c.status !== "superseded" &&
@@ -284,66 +360,201 @@ export default function WorkbenchPane() {
       </header>
 
       {/* Non-destructive What-If Simulation Strip */}
-      {whatIfSim?.isActive && (
-        <div className="px-4 py-1.5 border-b border-amber-200 dark:border-amber-900/70 bg-amber-50/90 dark:bg-amber-950/40 flex items-center justify-between gap-3 text-[11px] flex-wrap">
-          <div className="flex items-center gap-2 flex-wrap min-w-0">
-            <span className="inline-flex items-center gap-1 font-semibold text-amber-800 dark:text-amber-300">
-              <FlaskConical size={12} />
-              What-If (safe preview)
-            </span>
-            <div className="flex items-center gap-1 flex-wrap">
-              {whatIfEvidenceIds.map(id => (
-                <button
-                  key={`we-${id}`}
-                  type="button"
-                  onClick={() => toggleWhatIfEvidence(id)}
-                  title="Click to restore in simulation"
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white dark:bg-zinc-900 border border-amber-300 dark:border-amber-800 font-mono text-[10px] font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/60"
-                >
-                  E{id + 1}
-                  <X size={9} />
-                </button>
-              ))}
-              {whatIfClaimIds.map(id => (
-                <button
-                  key={`wc-${id}`}
-                  type="button"
-                  onClick={() => toggleWhatIfClaim(id)}
-                  title="Click to restore in simulation"
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white dark:bg-zinc-900 border border-amber-300 dark:border-amber-800 font-mono text-[10px] font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/60"
-                >
-                  C{id + 1}
-                  <X size={9} />
-                </button>
-              ))}
-            </div>
-            <span className="text-amber-800/80 dark:text-amber-300/80">
-              → breaks{" "}
-              <strong className="font-semibold text-rose-700 dark:text-rose-400">
-                {whatIfSim.brokenClaimIds.size}
-              </strong>{" "}
-              claim{whatIfSim.brokenClaimIds.size !== 1 ? "s" : ""}
-              {whatIfSim.invalidatedLayerIds.size > 0 && (
-                <>
-                  {" · "}invalidates{" "}
+      {whatIfSim?.isActive && (() => {
+        const hasImpactDetails =
+          brokenClaimItems.length > 0 ||
+          cascadedEvidence.length > 0 ||
+          invalidatedLayers.length > 0;
+        return (
+          <div className="px-4 py-1.5 border-b border-amber-200 dark:border-amber-900/70 bg-amber-50/90 dark:bg-amber-950/40 text-[11px]">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-2 flex-wrap min-w-0">
+                <span className="inline-flex items-center gap-1 font-semibold text-amber-800 dark:text-amber-300">
+                  <FlaskConical size={12} />
+                  What-If (safe preview)
+                </span>
+                <div className="flex items-center gap-1 flex-wrap">
+                  {whatIfEvidenceIds.map(id => (
+                    <span
+                      key={`we-${id}`}
+                      className="inline-flex items-center rounded bg-white dark:bg-zinc-900 border border-amber-300 dark:border-amber-800 font-mono text-[10px] font-semibold text-amber-900 dark:text-amber-200 overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => focusEvidence(id, null)}
+                        title={`Inspect E${id + 1} in side pane`}
+                        className="px-1.5 py-0.5 hover:bg-amber-100 dark:hover:bg-amber-900/60"
+                      >
+                        E{id + 1}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleWhatIfEvidence(id)}
+                        title={`Restore E${id + 1} in simulation`}
+                        className="px-1 py-0.5 border-l border-amber-200 dark:border-amber-800/80 hover:bg-amber-100 dark:hover:bg-amber-900/60"
+                      >
+                        <X size={9} />
+                      </button>
+                    </span>
+                  ))}
+                  {whatIfClaimIds.map(id => (
+                    <span
+                      key={`wc-${id}`}
+                      className="inline-flex items-center rounded bg-white dark:bg-zinc-900 border border-amber-300 dark:border-amber-800 font-mono text-[10px] font-semibold text-amber-900 dark:text-amber-200 overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => focusClaim(id, false)}
+                        title={`Inspect C${id + 1} in side pane`}
+                        className="px-1.5 py-0.5 hover:bg-amber-100 dark:hover:bg-amber-900/60"
+                      >
+                        C{id + 1}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleWhatIfClaim(id)}
+                        title={`Restore C${id + 1} in simulation`}
+                        className="px-1 py-0.5 border-l border-amber-200 dark:border-amber-800/80 hover:bg-amber-100 dark:hover:bg-amber-900/60"
+                      >
+                        <X size={9} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+                <span className="text-amber-800/80 dark:text-amber-300/80">
+                  → breaks{" "}
                   <strong className="font-semibold text-rose-700 dark:text-rose-400">
-                    {whatIfSim.invalidatedLayerIds.size}
+                    {whatIfSim.brokenClaimIds.size}
                   </strong>{" "}
-                  Eigenius layer
-                  {whatIfSim.invalidatedLayerIds.size !== 1 ? "s" : ""}
-                </>
-              )}
-            </span>
+                  claim{whatIfSim.brokenClaimIds.size !== 1 ? "s" : ""}
+                  {cascadedEvidence.length > 0 && (
+                    <>
+                      {" · "}cascades{" "}
+                      <strong className="font-semibold text-rose-700 dark:text-rose-400">
+                        {cascadedEvidence.length}
+                      </strong>{" "}
+                      derived evidence
+                    </>
+                  )}
+                  {whatIfSim.invalidatedLayerIds.size > 0 && (
+                    <>
+                      {" · "}invalidates{" "}
+                      <strong className="font-semibold text-rose-700 dark:text-rose-400">
+                        {whatIfSim.invalidatedLayerIds.size}
+                      </strong>{" "}
+                      Eigenius layer
+                      {whatIfSim.invalidatedLayerIds.size !== 1 ? "s" : ""}
+                    </>
+                  )}
+                </span>
+
+                {/* Compact clickable pills when breakdown is collapsed */}
+                {!whatIfExpanded && brokenClaimItems.length > 0 && (
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {brokenClaimItems.map(({ claim }) => (
+                      <button
+                        key={`bc-chip-${claim.id}`}
+                        type="button"
+                        onMouseEnter={() => setImpactHighlight([claim.id])}
+                        onMouseLeave={() => setImpactHighlight([])}
+                        onClick={() => {
+                          setImpactHighlight([]);
+                          focusClaim(claim.id, false);
+                        }}
+                        title={`${claim.label}: ${claim.meta.statement} (click to open in inspector)`}
+                        className="px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold bg-rose-100 text-rose-800 dark:bg-rose-950/80 dark:text-rose-300 hover:bg-rose-200 dark:hover:bg-rose-900/80 transition-colors"
+                      >
+                        {claim.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {hasImpactDetails && (
+                  <button
+                    type="button"
+                    onClick={() => setWhatIfExpanded(v => !v)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-amber-300/80 dark:border-amber-800/80 bg-white/80 dark:bg-zinc-900/80 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/60"
+                  >
+                    {whatIfExpanded ? (
+                      <>
+                        <ChevronUp size={11} />
+                        Hide list
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown size={11} />
+                        Show list
+                      </>
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={clearWhatIf}
+                  className="px-2 py-0.5 rounded-md border border-amber-300 dark:border-amber-800 bg-white dark:bg-zinc-900 text-amber-900 dark:text-amber-200 font-medium hover:bg-amber-100 dark:hover:bg-amber-900/60"
+                >
+                  Reset
+                </button>
+              </div>
+            </div>
+
+            {whatIfExpanded && hasImpactDetails && (
+              <div className="mt-1.5 pt-1.5 border-t border-amber-200/70 dark:border-amber-900/60 space-y-1.5">
+                {brokenClaimItems.length > 0 && (
+                  <WhatIfImpactList items={brokenClaimItems} maxHeightClass="max-h-36" />
+                )}
+
+                {cascadedEvidence.length > 0 && (
+                  <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
+                    <span className="text-amber-800/80 dark:text-amber-300/80 font-medium">
+                      Cascaded evidence:
+                    </span>
+                    {cascadedEvidence.map(ev => (
+                      <button
+                        key={`cev-${ev.id}`}
+                        type="button"
+                        onClick={() => focusEvidence(ev.id, null)}
+                        title={`Inspect ${ev.label} (${ev.meta.toolName}) in side pane`}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/80 dark:bg-zinc-900/80 border border-rose-200 dark:border-rose-900 font-mono text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/60"
+                      >
+                        <span className="font-bold">{ev.label}</span>
+                        <span className="text-zinc-500 dark:text-zinc-400">
+                          {ev.meta.toolName.split("__").pop()}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {invalidatedLayers.length > 0 && (
+                  <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
+                    <span className="text-amber-800/80 dark:text-amber-300/80 font-medium">
+                      Invalidated Eigenius layers:
+                    </span>
+                    {invalidatedLayers.map(layer => (
+                      <button
+                        key={`inv-layer-${layer.layerId}`}
+                        type="button"
+                        onClick={() => inspectEigeniusLayer(layer.layerId)}
+                        title={`Inspect Eigenius layer ${layer.branch} @ ${layer.layerId} in side pane`}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/80 dark:bg-zinc-900/80 border border-indigo-200 dark:border-indigo-900 font-mono text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/60"
+                      >
+                        <Layers size={10} />
+                        <span>
+                          {layer.branch} @ {layer.layerId.slice(0, 8)}…
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
-          <button
-            type="button"
-            onClick={clearWhatIf}
-            className="px-2 py-0.5 rounded-md border border-amber-300 dark:border-amber-800 bg-white dark:bg-zinc-900 text-amber-900 dark:text-amber-200 font-medium hover:bg-amber-100 dark:hover:bg-amber-900/60 shrink-0"
-          >
-            Reset
-          </button>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Main Content Surface */}
       <div className="flex-1 min-h-0 overflow-hidden">

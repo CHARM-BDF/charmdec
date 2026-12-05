@@ -40,6 +40,8 @@ import {
   verdictBadgeStyle,
 } from "../lib/eigenius-ui.ts";
 import AnnotationBar from "./workbench/AnnotationBar.tsx";
+import WhatIfImpactList from "./WhatIfImpactList.tsx";
+import { simulateRetractions } from "../lib/whatif.ts";
 import type { ClaimStatus, EigeniusPromotionRecord } from "../types.ts";
 
 function EigeniusPromotionCard({
@@ -135,11 +137,11 @@ export default function InspectorDrawer() {
   const inspectEigeniusLayer = useWorkspaceStore(s => s.inspectEigeniusLayer);
   const retractClaim = useWorkspaceStore(s => s.retractClaim);
   const retractEvidence = useWorkspaceStore(s => s.retractEvidence);
-  const setImpactHighlight = useWorkspaceStore(s => s.setImpactHighlight);
   const whatIfEvidenceIds = useWorkspaceStore(s => s.whatIfEvidenceIds);
   const whatIfClaimIds = useWorkspaceStore(s => s.whatIfClaimIds);
   const toggleWhatIfEvidence = useWorkspaceStore(s => s.toggleWhatIfEvidence);
   const toggleWhatIfClaim = useWorkspaceStore(s => s.toggleWhatIfClaim);
+  const clearWhatIf = useWorkspaceStore(s => s.clearWhatIf);
   const setWorkbenchTab = useWorkspaceStore(s => s.setWorkbenchTab);
 
   const [showArgs, setShowArgs] = useState(false);
@@ -175,6 +177,15 @@ export default function InspectorDrawer() {
 
   const claimsById = new Map(snapshot.claims.map(c => [c.id, c]));
   const evById = new Map(snapshot.evidence.map(e => [e.id, e]));
+  const activeWhatIfSim =
+    whatIfEvidenceIds.length > 0 || whatIfClaimIds.length > 0
+      ? simulateRetractions(
+          snapshot.ledger,
+          snapshot.promotions,
+          whatIfEvidenceIds,
+          whatIfClaimIds
+        )
+      : null;
 
   // ---------------- CLAIM INSPECTOR ----------------
   if (target.kind === "claim") {
@@ -385,76 +396,109 @@ export default function InspectorDrawer() {
           )}
 
           {/* Actions: Safe What-If Simulation & Confirmed Retract */}
-          {claim.status !== "retracted" && claim.status !== "superseded" && (
-            <div className="flex items-center gap-2 flex-wrap">
-              {(() => {
-                const isSimulating = whatIfClaimIds.includes(claim.id);
-                const key = `claim:${claim.id}`;
-                const confirming = confirmRetractKey === key;
-                return (
-                  <>
+          {claim.status !== "retracted" && claim.status !== "superseded" && (() => {
+            const isSimulating = whatIfClaimIds.includes(claim.id);
+            const isCascadedBroken = Boolean(
+              !isSimulating && activeWhatIfSim?.brokenClaimIds.has(claim.id)
+            );
+            const key = `claim:${claim.id}`;
+            const confirming = confirmRetractKey === key;
+            const impactClaims = impactIds.flatMap(id => {
+              const c = claimsById.get(id);
+              return c ? [c] : [];
+            });
+            return (
+              <div className="space-y-2">
+                {isCascadedBroken && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/40 px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200">
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <FlaskConical size={12} className="shrink-0" />
+                      <span className="truncate">
+                        Broken in active What-If simulation
+                      </span>
+                    </span>
                     <button
                       type="button"
-                      onMouseEnter={() => {
-                        if (!isSimulating && impactIds.length > 0) {
-                          setImpactHighlight(impactIds);
-                        }
-                      }}
-                      onMouseLeave={() => setImpactHighlight([])}
-                      onClick={() => {
-                        setImpactHighlight([]);
-                        toggleWhatIfClaim(claim.id);
-                      }}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-colors ${
-                        isSimulating
-                          ? "bg-amber-100 text-amber-900 border-amber-400 dark:bg-amber-900/60 dark:text-amber-200 dark:border-amber-700"
-                          : "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 hover:bg-amber-100/80"
-                      }`}
+                      onClick={clearWhatIf}
+                      className="px-2 py-0.5 rounded border border-amber-300 dark:border-amber-700 bg-white dark:bg-zinc-900 text-[10px] font-semibold hover:bg-amber-100 dark:hover:bg-amber-900/60 shrink-0"
                     >
-                      <FlaskConical size={12} />
-                      {isSimulating
-                        ? "Stop simulating"
-                        : impactIds.length > 0
-                          ? `What-if retract (breaks ${impactIds.length})`
-                          : "What-if retract"}
+                      Stop simulation
                     </button>
+                  </div>
+                )}
 
-                    {confirming ? (
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setConfirmRetractKey(null);
-                            void retractClaim(claim.id);
-                          }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-rose-600 text-white hover:bg-rose-700"
-                        >
-                          <Ban size={12} />
-                          Confirm permanent retract
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmRetractKey(null)}
-                          className="px-2 py-1.5 rounded-lg text-[11px] text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    ) : (
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => toggleWhatIfClaim(claim.id)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-colors ${
+                      isSimulating
+                        ? "bg-amber-100 text-amber-900 border-amber-400 dark:bg-amber-900/60 dark:text-amber-200 dark:border-amber-700"
+                        : "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 hover:bg-amber-100/80"
+                    }`}
+                  >
+                    <FlaskConical size={12} />
+                    {isSimulating
+                      ? "Stop simulating"
+                      : impactIds.length > 0
+                        ? `What-if retract (breaks ${impactIds.length})`
+                        : "What-if retract"}
+                  </button>
+
+                  {confirming ? (
+                    <div className="inline-flex items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => setConfirmRetractKey(key)}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100"
+                        onClick={() => {
+                          setConfirmRetractKey(null);
+                          void retractClaim(claim.id);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-rose-600 text-white hover:bg-rose-700"
                       >
                         <Ban size={12} />
-                        Retract claim
+                        Confirm permanent retract
                       </button>
-                    )}
-                  </>
-                );
-              })()}
-            </div>
-          )}
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRetractKey(null)}
+                        className="px-2 py-1.5 rounded-lg text-[11px] text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRetractKey(key)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100"
+                    >
+                      <Ban size={12} />
+                      Retract claim
+                    </button>
+                  )}
+                </div>
+
+                {(isSimulating || confirming) && impactClaims.length > 0 && (
+                  <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/35 p-2.5 space-y-1.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                      {isSimulating
+                        ? "Simulating retraction — breaks"
+                        : "Retracting will break"}{" "}
+                      {impactClaims.length} downstream claim
+                      {impactClaims.length !== 1 ? "s" : ""}
+                    </div>
+                    <WhatIfImpactList
+                      items={impactClaims.map(c => ({
+                        claim: c,
+                        simulatedStatus: "premise_failed",
+                      }))}
+                      maxHeightClass="max-h-40"
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Eigenius Kernel Promotion Record */}
           <EigeniusPromotionCard
@@ -640,76 +684,113 @@ export default function InspectorDrawer() {
           )}
 
           {/* Retract & Safe What-If Simulation */}
-          {ev.status === "valid" && (
-            <div className="flex items-center gap-2 flex-wrap">
-              {(() => {
-                const isSimulating = whatIfEvidenceIds.includes(ev.id);
-                const key = `ev:${ev.id}`;
-                const confirming = confirmRetractKey === key;
-                return (
-                  <>
+          {ev.status === "valid" && (() => {
+            const isSimulating = whatIfEvidenceIds.includes(ev.id);
+            const isCascadedBroken = Boolean(
+              !isSimulating && activeWhatIfSim?.brokenEvidenceIds.has(ev.id)
+            );
+            const key = `ev:${ev.id}`;
+            const confirming = confirmRetractKey === key;
+            const evSim =
+              (isSimulating || confirming) && impactIds.length > 0
+                ? simulateRetractions(snapshot.ledger, snapshot.promotions, [ev.id], [])
+                : null;
+            const impactClaims = impactIds.flatMap(id => {
+              const c = claimsById.get(id);
+              return c ? [c] : [];
+            });
+            return (
+              <div className="space-y-2">
+                {isCascadedBroken && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/40 px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200">
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <FlaskConical size={12} className="shrink-0" />
+                      <span className="truncate">
+                        Broken in active What-If simulation
+                      </span>
+                    </span>
                     <button
                       type="button"
-                      onMouseEnter={() => {
-                        if (!isSimulating && impactIds.length > 0) {
-                          setImpactHighlight(impactIds);
-                        }
-                      }}
-                      onMouseLeave={() => setImpactHighlight([])}
-                      onClick={() => {
-                        setImpactHighlight([]);
-                        toggleWhatIfEvidence(ev.id);
-                      }}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-colors ${
-                        isSimulating
-                          ? "bg-amber-100 text-amber-900 border-amber-400 dark:bg-amber-900/60 dark:text-amber-200 dark:border-amber-700"
-                          : "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 hover:bg-amber-100/80"
-                      }`}
+                      onClick={clearWhatIf}
+                      className="px-2 py-0.5 rounded border border-amber-300 dark:border-amber-700 bg-white dark:bg-zinc-900 text-[10px] font-semibold hover:bg-amber-100 dark:hover:bg-amber-900/60 shrink-0"
                     >
-                      <FlaskConical size={12} />
-                      {isSimulating
-                        ? "Stop simulating"
-                        : impactIds.length > 0
-                          ? `What-if retract (breaks ${impactIds.length})`
-                          : "What-if retract"}
+                      Stop simulation
                     </button>
+                  </div>
+                )}
 
-                    {confirming ? (
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setConfirmRetractKey(null);
-                            void retractEvidence(ev.id);
-                          }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-rose-600 text-white hover:bg-rose-700"
-                        >
-                          <Ban size={12} />
-                          Confirm permanent retract
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmRetractKey(null)}
-                          className="px-2 py-1.5 rounded-lg text-[11px] text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    ) : (
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => toggleWhatIfEvidence(ev.id)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-colors ${
+                      isSimulating
+                        ? "bg-amber-100 text-amber-900 border-amber-400 dark:bg-amber-900/60 dark:text-amber-200 dark:border-amber-700"
+                        : "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 hover:bg-amber-100/80"
+                    }`}
+                  >
+                    <FlaskConical size={12} />
+                    {isSimulating
+                      ? "Stop simulating"
+                      : impactIds.length > 0
+                        ? `What-if retract (breaks ${impactIds.length})`
+                        : "What-if retract"}
+                  </button>
+
+                  {confirming ? (
+                    <div className="inline-flex items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => setConfirmRetractKey(key)}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100"
+                        onClick={() => {
+                          setConfirmRetractKey(null);
+                          void retractEvidence(ev.id);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-rose-600 text-white hover:bg-rose-700"
                       >
                         <Ban size={12} />
-                        Retract evidence
+                        Confirm permanent retract
                       </button>
-                    )}
-                  </>
-                );
-              })()}
-            </div>
-          )}
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRetractKey(null)}
+                        className="px-2 py-1.5 rounded-lg text-[11px] text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRetractKey(key)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100"
+                    >
+                      <Ban size={12} />
+                      Retract evidence
+                    </button>
+                  )}
+                </div>
+
+                {(isSimulating || confirming) && impactClaims.length > 0 && (
+                  <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/35 p-2.5 space-y-1.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                      {isSimulating
+                        ? "Simulating retraction — breaks"
+                        : "Retracting will break"}{" "}
+                      {impactClaims.length} claim
+                      {impactClaims.length !== 1 ? "s" : ""}
+                    </div>
+                    <WhatIfImpactList
+                      items={impactClaims.map(c => ({
+                        claim: c,
+                        simulatedStatus: evSim?.simulatedClaimStatus.get(c.id),
+                      }))}
+                      maxHeightClass="max-h-40"
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Derivation code */}
           {ev.meta.codeText && (

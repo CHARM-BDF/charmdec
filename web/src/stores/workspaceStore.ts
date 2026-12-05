@@ -97,6 +97,7 @@ interface AppState {
   impactHighlightClaimIds: number[];
   whatIfEvidenceIds: number[];
   whatIfClaimIds: number[];
+  whatIfMode: boolean;
   showSuperseded: boolean;
   settingsOpen: boolean;
 
@@ -167,6 +168,7 @@ interface AppState {
   setImpactHighlight: (claimIds: number[]) => void;
   toggleWhatIfEvidence: (evidenceId: number) => void;
   toggleWhatIfClaim: (claimId: number) => void;
+  setWhatIfMode: (on: boolean) => void;
   clearWhatIf: () => void;
   setShowSuperseded: (show: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
@@ -205,6 +207,7 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
   impactHighlightClaimIds: [],
   whatIfEvidenceIds: [],
   whatIfClaimIds: [],
+  whatIfMode: false,
   showSuperseded: false,
   settingsOpen: false,
 
@@ -362,6 +365,7 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
       impactHighlightClaimIds: [],
       whatIfEvidenceIds: [],
       whatIfClaimIds: [],
+      whatIfMode: false,
       error: null,
     });
   },
@@ -387,6 +391,7 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
         impactHighlightClaimIds: [],
         whatIfEvidenceIds: [],
         whatIfClaimIds: [],
+        whatIfMode: false,
         error: null,
       });
     } catch (err) {
@@ -653,6 +658,7 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
       selectedClaimId: claimId,
       selectedEvidenceId: evId,
       highlightSpan: span,
+      impactHighlightClaimIds: [],
       inspectorTarget: nextTarget,
       inspectorHistory:
         cur && !sameTarget
@@ -678,6 +684,7 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
       selectedClaimId: null,
       selectedEvidenceId: evidenceId,
       highlightSpan: span,
+      impactHighlightClaimIds: [],
       inspectorTarget: nextTarget,
       inspectorHistory:
         cur && !sameTarget
@@ -695,6 +702,7 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
     set({
       selectedClaimId: null,
       selectedEvidenceId: null,
+      impactHighlightClaimIds: [],
       inspectorTarget: nextTarget,
       inspectorHistory:
         cur && !sameTarget
@@ -712,6 +720,7 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
     set({
       selectedClaimId: null,
       selectedEvidenceId: null,
+      impactHighlightClaimIds: [],
       inspectorTarget: nextTarget,
       inspectorHistory:
         cur && !sameTarget
@@ -731,6 +740,7 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
       selectedClaimId: prev.kind === "claim" ? prev.id : null,
       selectedEvidenceId: prev.kind === "evidence" ? prev.id : null,
       highlightSpan: prev.kind === "evidence" ? prev.span ?? null : null,
+      impactHighlightClaimIds: [],
     });
   },
 
@@ -751,14 +761,23 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
       whatIfEvidenceIds: s.whatIfEvidenceIds.includes(evidenceId)
         ? s.whatIfEvidenceIds.filter(id => id !== evidenceId)
         : [...s.whatIfEvidenceIds, evidenceId],
+      impactHighlightClaimIds: [],
     })),
   toggleWhatIfClaim: claimId =>
     set(s => ({
       whatIfClaimIds: s.whatIfClaimIds.includes(claimId)
         ? s.whatIfClaimIds.filter(id => id !== claimId)
         : [...s.whatIfClaimIds, claimId],
+      impactHighlightClaimIds: [],
     })),
-  clearWhatIf: () => set({ whatIfEvidenceIds: [], whatIfClaimIds: [] }),
+  setWhatIfMode: on => set({ whatIfMode: on }),
+  clearWhatIf: () =>
+    set({
+      whatIfEvidenceIds: [],
+      whatIfClaimIds: [],
+      whatIfMode: false,
+      impactHighlightClaimIds: [],
+    }),
   setShowSuperseded: show => set({ showSuperseded: show }),
   setSettingsOpen: open => set({ settingsOpen: open }),
 

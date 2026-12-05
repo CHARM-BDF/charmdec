@@ -519,10 +519,11 @@ export default function ProofsTab() {
   const inspectEigeniusLayer = useWorkspaceStore(s => s.inspectEigeniusLayer);
   const whatIfEvidenceIds = useWorkspaceStore(s => s.whatIfEvidenceIds);
   const whatIfClaimIds = useWorkspaceStore(s => s.whatIfClaimIds);
+  const whatIfMode = useWorkspaceStore(s => s.whatIfMode);
+  const setWhatIfMode = useWorkspaceStore(s => s.setWhatIfMode);
   const toggleWhatIfEvidence = useWorkspaceStore(s => s.toggleWhatIfEvidence);
   const toggleWhatIfClaim = useWorkspaceStore(s => s.toggleWhatIfClaim);
 
-  const [whatIfMode, setWhatIfMode] = useState(false);
   const [hoveredByRoot, setHoveredByRoot] = useState<Record<number, number | null>>(
     {}
   );
@@ -624,7 +625,7 @@ export default function ProofsTab() {
         <div className="flex items-center justify-end -mb-6">
           <button
             type="button"
-            onClick={() => setWhatIfMode(v => !v)}
+            onClick={() => setWhatIfMode(!whatIfMode)}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors ${
               whatIfMode
                 ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"

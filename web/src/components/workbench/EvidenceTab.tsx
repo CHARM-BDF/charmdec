@@ -16,6 +16,8 @@ import {
   TOOL_CLASS_BADGE,
 } from "../../lib/epistemic-ui.ts";
 import AnnotationBar from "./AnnotationBar.tsx";
+import WhatIfImpactList from "../WhatIfImpactList.tsx";
+import { simulateRetractions } from "../../lib/whatif.ts";
 
 export default function EvidenceTab() {
   const snapshot = useWorkspaceStore(s => s.snapshot);
@@ -84,6 +86,15 @@ export default function EvidenceTab() {
     highlightSpan.endOffset > highlightSpan.startOffset;
 
   const impactIds = previewRetractEvidenceImpact(snapshot.ledger, activeEv.id);
+  const evSim =
+    activeEv.status === "valid" && impactIds.length > 0
+      ? simulateRetractions(snapshot.ledger, snapshot.promotions, [activeEv.id], [])
+      : null;
+  const claimsById = new Map(snapshot.claims.map(c => [c.id, c]));
+  const impactClaims = impactIds.flatMap(id => {
+    const c = claimsById.get(id);
+    return c ? [c] : [];
+  });
   const evAnnotations = (snapshot.annotations || []).filter(
     a => a.targetType === "evidence" && a.targetId === String(activeEv.id)
   );
@@ -316,6 +327,28 @@ export default function EvidenceTab() {
             ))}
           </div>
         )}
+
+        {/* Retraction blast-radius preview (only when simulating or confirming retract) */}
+        {activeEv.status === "valid" &&
+          (whatIfEvidenceIds.includes(activeEv.id) || confirmRetract) &&
+          impactClaims.length > 0 && (
+            <div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/35 p-2.5 space-y-1.5">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                {whatIfEvidenceIds.includes(activeEv.id)
+                  ? "Simulating retraction — breaks"
+                  : "Retracting will break"}{" "}
+                {impactClaims.length} claim
+                {impactClaims.length !== 1 ? "s" : ""}
+              </div>
+              <WhatIfImpactList
+                items={impactClaims.map(c => ({
+                  claim: c,
+                  simulatedStatus: evSim?.simulatedClaimStatus.get(c.id),
+                }))}
+                maxHeightClass="max-h-32"
+              />
+            </div>
+          )}
 
         {/* Derivation source code (for ctx.derive / ctx.derivePython) */}
         {activeEv.meta.codeText && (

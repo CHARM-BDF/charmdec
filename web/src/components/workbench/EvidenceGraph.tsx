@@ -147,6 +147,8 @@ export default function EvidenceGraph() {
   const impactHighlightClaimIds = useWorkspaceStore(s => s.impactHighlightClaimIds);
   const whatIfEvidenceIds = useWorkspaceStore(s => s.whatIfEvidenceIds);
   const whatIfClaimIds = useWorkspaceStore(s => s.whatIfClaimIds);
+  const whatIfMode = useWorkspaceStore(s => s.whatIfMode);
+  const setWhatIfMode = useWorkspaceStore(s => s.setWhatIfMode);
   const toggleWhatIfEvidence = useWorkspaceStore(s => s.toggleWhatIfEvidence);
   const toggleWhatIfClaim = useWorkspaceStore(s => s.toggleWhatIfClaim);
   const showSuperseded = useWorkspaceStore(s => s.showSuperseded);
@@ -157,8 +159,6 @@ export default function EvidenceGraph() {
   const inspectEigeniusLayer = useWorkspaceStore(s => s.inspectEigeniusLayer);
   const closeInspector = useWorkspaceStore(s => s.closeInspector);
   const setWorkbenchTab = useWorkspaceStore(s => s.setWorkbenchTab);
-
-  const [whatIfMode, setWhatIfMode] = useState(false);
 
   const [showFailedEv, setShowFailedEv] = useState(false);
   const [showViewsCol, setShowViewsCol] = useState(true);
@@ -866,7 +866,7 @@ export default function EvidenceGraph() {
       <div className="absolute top-3 left-3 z-20 flex items-center gap-1.5 flex-wrap">
         <button
           type="button"
-          onClick={() => setWhatIfMode(v => !v)}
+          onClick={() => setWhatIfMode(!whatIfMode)}
           title="Click any evidence or claim node to simulate retraction without modifying the ledger"
           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border shadow-sm backdrop-blur transition-colors ${
             whatIfMode
