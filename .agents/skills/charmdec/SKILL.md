@@ -2,11 +2,11 @@
 name: charmdec
 description: >-
   Conduct evidence-first biomedical and scientific research inside CharmDec via
-  its MCP server (http://localhost:3002/mcp). Use this skill whenever the user
-  wants to investigate a question in CharmDec, inspect or respond to their
-  CharmDec annotations/disputes, run biomedical MCP tools or sandboxed scripts
-  against the verified ledger, submit anchored claims, or publish live visual
-  views (tables, evidence matrices, briefs, charts) to the CharmDec Canvas.
+  its MCP server (hosted or local). Use this skill whenever the user wants to
+  investigate a question in CharmDec, inspect or respond to their CharmDec
+  annotations/disputes, run biomedical MCP tools or sandboxed scripts against
+  the verified ledger, submit anchored claims, publish live visual views to
+  the CharmDec Canvas, or promote/verify claims in Eigenius.
 ---
 
 # CharmDec Research Workbench Skill
@@ -14,12 +14,24 @@ description: >-
 Use CharmDec as a shared, verifiable research canvas with the user rather than
 dumping long walls of raw tool JSON into chat.
 
-## Prerequisites
+## Prerequisites & Target Server Selection
 
-- CharmDec server running on `http://localhost:3002` (`npm run dev` in `charmdec`).
-- Connected via MCP (`charmdec_*` tools available). If `charmdec_*` tools are
-  not loaded yet, remind the user to add `http://localhost:3002/mcp` to
-  `~/.gemini/config/mcp_config.json` (or **Additional Options (...) > MCP Servers**).
+- Connected via MCP (`charmdec_*` tools available; optionally `eigenius_*` for
+  formal promotion). If `charmdec_*` tools are not loaded yet, remind the user
+  to add their CharmDec `/mcp` URL (hosted endpoint, or `http://localhost:3002/mcp`
+  for local dev) in `~/.gemini/config/mcp_config.json` (or
+  **Additional Options (...) > MCP Servers**).
+- **Hosted vs. Local MCP Servers (Never Assume `localhost`):**
+  - Users may have both hosted (`charmdec`, `eigenius`) and local
+    (`charmdec-local`, `eigenius-local`) MCP servers connected simultaneously.
+  - Default to the primary `charmdec` / `eigenius` pair unless the user asks
+    for local, and keep pairs matched (`charmdec` ↔ `eigenius`, or
+    `charmdec-local` ↔ `eigenius-local`) so recorded Eigenius layer IDs match
+    the server backing the CharmDec instance.
+  - **Do not hardcode `http://localhost:3002` or `http://localhost:8080` in chat
+    summaries** when calling hosted `charmdec` / `eigenius` servers. Report the
+    actual MCP server names used, the CharmDec workspace name/ID, and the
+    Eigenius branch/layer IDs.
 
 ## Standard Operating Loop
 
@@ -95,13 +107,28 @@ dumping long walls of raw tool JSON into chat.
      updated Canvas views rather than repeating full tables verbatim.
 
 6. **Programmatic Promotion to Eigenius (When Eigenius MCP Is Connected)**
+   - **Check the target kernel's ontology first:** Call `eigenius_get_schema` on
+     `urn:eigenius:prov:ObservationTrace` vs
+     `urn:eigenius:reflection:ObservedResource` and pass the matching
+     `ontologyMode` (`"prov"` for D89 `prov` + `justification` kernels, or
+     `"reflection"` for legacy reflection kernels) to
+     `charmdec_prepare_promotion`.
    - Call `charmdec_prepare_promotion` to filter certified, non-disputed claims
      and emit both:
-     - `eigonJsonString` conforming to Eigenius's bootstrap `prov` and
+     - `eigonJsonString` conforming to Eigenius's `prov` / `reflection` and
        `reference` ontologies (load via `eigenius_load`), and
      - `formalizationDocument` (submit via `eigenius_formalize_document` to
        lift claims into kernel-checked `eigentt:proposition` terms).
+   - **Formalizing `marked` synthesis claims (D89 `justification` kernels):**
+     Commit domain classes/axioms plus `justification:Declaration` bridge rules
+     (with `prov:DeclarationTrace`s in an ancestor layer and empty
+     `"Term-Pi-name": ""` for non-dependent arrows `A -> B`), then commit
+     `justification:Conclusion`s carrying `justification:grounds_judgement`
+     (`eigentt:Judgement-holds` under `urn:eigenius:eigentt:logic_kernel` with
+     2-explicit-argument `Grounds.app` over chain-admitted `declared` /
+     `observed` witnesses).
    - Once Eigenius commits a layer (or completes a formalization/verification
      task), call `charmdec_record_promotion` with the returned `branch`,
-     `layerId`, `resourceIri`s from `manifest`, and `verdict` so promoted nodes
-     light up with an `Eigenius` / `Verified` badge on the Evidence Graph.
+     `layerId`, `resourceIri`s from `manifest`, and `verdict` (`"loaded"` or
+     `"holds"` with optional `proof` tree) so promoted nodes light up with an
+     `Eigenius` / `Verified` badge on the Evidence Graph.
