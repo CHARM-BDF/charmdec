@@ -161,6 +161,7 @@ interface AppState {
     evidenceId: number,
     span?: { startOffset: number; endOffset: number } | null
   ) => void;
+  inspectInference: (claimId: number) => void;
   inspectView: (viewId: string) => void;
   inspectEigeniusLayer: (layerId: string) => void;
   inspectorBack: () => void;
@@ -693,6 +694,24 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
     });
   },
 
+  inspectInference: (claimId: number) => {
+    const state = get();
+    const nextTarget: InspectorTarget = { kind: "inference", claimId };
+    const cur = state.inspectorTarget;
+    const sameTarget =
+      cur !== null && cur.kind === "inference" && cur.claimId === claimId;
+    set({
+      selectedClaimId: claimId,
+      selectedEvidenceId: null,
+      impactHighlightClaimIds: [],
+      inspectorTarget: nextTarget,
+      inspectorHistory:
+        cur && !sameTarget
+          ? [...state.inspectorHistory.slice(-19), cur]
+          : state.inspectorHistory,
+    });
+  },
+
   inspectView: (viewId: string) => {
     const state = get();
     const nextTarget: InspectorTarget = { kind: "view", id: viewId };
@@ -737,7 +756,12 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
     set({
       inspectorTarget: prev,
       inspectorHistory: rest,
-      selectedClaimId: prev.kind === "claim" ? prev.id : null,
+      selectedClaimId:
+        prev.kind === "claim"
+          ? prev.id
+          : prev.kind === "inference"
+            ? prev.claimId
+            : null,
       selectedEvidenceId: prev.kind === "evidence" ? prev.id : null,
       highlightSpan: prev.kind === "evidence" ? prev.span ?? null : null,
       impactHighlightClaimIds: [],

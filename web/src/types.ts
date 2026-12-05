@@ -347,6 +347,7 @@ export type WorkbenchTab =
 
 export type InspectorTarget =
   | { kind: "claim"; id: number }
+  | { kind: "inference"; claimId: number }
   | {
       kind: "evidence";
       id: number;

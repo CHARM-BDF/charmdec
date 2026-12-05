@@ -666,6 +666,8 @@ export default function EvidenceGraph() {
     if (!inspectorTarget) return null;
     if (inspectorTarget.kind === "evidence") return `ev:${inspectorTarget.id}`;
     if (inspectorTarget.kind === "claim") return `cl:${inspectorTarget.id}`;
+    if (inspectorTarget.kind === "inference")
+      return `cl:${inspectorTarget.claimId}`;
     if (inspectorTarget.kind === "view") return `view:${inspectorTarget.id}`;
     if (inspectorTarget.kind === "eigenius")
       return `eigenius:${inspectorTarget.layerId}`;

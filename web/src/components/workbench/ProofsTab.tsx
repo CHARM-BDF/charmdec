@@ -9,20 +9,16 @@ import {
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 import { isVerifiedVerdict } from "../../lib/eigenius-ui.ts";
+import {
+  buildBestPromoByClaimId,
+  extractProofParts,
+} from "../../lib/proof-ui.ts";
 import { simulateRetractions, type WhatIfSimulation } from "../../lib/whatif.ts";
 import type {
   EigeniusPromotionRecord,
   HydratedClaim,
   HydratedEvidence,
-  JustificationNode,
 } from "../../types.ts";
-
-interface RuleMeta {
-  label: string;
-  formula?: string;
-  description?: string;
-  resourceIri?: string;
-}
 
 function sourceLink(sid: string): string | null {
   const m = sid.match(/^PMID[:\s]*(\d+)$/i);
@@ -35,118 +31,6 @@ function shortToolServer(toolName: string): string {
   return idx === -1 ? toolName : toolName.slice(0, idx);
 }
 
-function parseClaimIdRef(raw: unknown): number | null {
-  if (typeof raw === "number" && Number.isInteger(raw) && raw >= 0) return raw;
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    const labelMatch = trimmed.match(/^C(\d+)$/i);
-    if (labelMatch) {
-      const n = Number(labelMatch[1]) - 1;
-      return n >= 0 ? n : null;
-    }
-    if (/^\d+$/.test(trimmed)) return Number(trimmed);
-  }
-  return null;
-}
-
-function shortIriTail(iri: unknown): string | null {
-  if (typeof iri !== "string" || !iri.trim()) return null;
-  const parts = iri.trim().split(/[:/#]/).filter(Boolean);
-  return parts.length > 0 ? parts[parts.length - 1] : iri.trim();
-}
-
-function extractProofParts(
-  tree: JustificationNode | undefined
-): { rules: RuleMeta[]; premiseClaimIds: number[] } {
-  const rules: RuleMeta[] = [];
-  const premiseClaimIds: number[] = [];
-  const seen = new Set<number>();
-
-  const walk = (raw: unknown) => {
-    if (!raw || typeof raw !== "object") return;
-    const node = raw as Record<string, unknown>;
-    const kind = typeof node.kind === "string" ? node.kind : "";
-    const kindLower = kind.toLowerCase();
-
-    if (kindLower === "rule") {
-      rules.push({
-        label:
-          (typeof node.label === "string" && node.label) ||
-          shortIriTail(node.resourceIri) ||
-          "rule",
-        formula: typeof node.formula === "string" ? node.formula : undefined,
-        description:
-          typeof node.description === "string" ? node.description : undefined,
-        resourceIri:
-          typeof node.resourceIri === "string" ? node.resourceIri : undefined,
-      });
-      return;
-    }
-
-    if (kindLower === "institutionverdict") {
-      const diag =
-        typeof node.diagnostic === "string" ? node.diagnostic : undefined;
-      const pVal =
-        typeof node.pValue === "number"
-          ? `p = ${node.pValue < 0.001 ? node.pValue.toExponential(2) : node.pValue.toFixed(4)}`
-          : undefined;
-      rules.push({
-        label:
-          shortIriTail(node.planIri) ||
-          (typeof node.label === "string" && node.label) ||
-          "InstitutionVerdict",
-        formula: [diag, pVal].filter(Boolean).join(" · ") || undefined,
-        resourceIri:
-          typeof node.planIri === "string" ? node.planIri : undefined,
-      });
-      return;
-    }
-
-    const cid = parseClaimIdRef(node.claimId);
-    if (kindLower === "claim" || cid !== null) {
-      if (cid !== null && !seen.has(cid)) {
-        seen.add(cid);
-        premiseClaimIds.push(cid);
-      }
-      return;
-    }
-
-    // Recurse across any standard child container shape (n-ary or binary App trees)
-    let walkedChild = false;
-    for (const key of ["children", "premises", "args"] as const) {
-      const arr = node[key];
-      if (Array.isArray(arr)) {
-        walkedChild = true;
-        for (const ch of arr) walk(ch);
-      }
-    }
-    if (node.left && typeof node.left === "object") {
-      walkedChild = true;
-      walk(node.left);
-    }
-    if (node.right && typeof node.right === "object") {
-      walkedChild = true;
-      walk(node.right);
-    }
-
-    // Leaf non-claim resource in an App tree (e.g. `{ kind: "Declared", resourceIri: "...:rule_..." }`)
-    if (!walkedChild && (typeof node.resourceIri === "string" || typeof node.label === "string")) {
-      rules.push({
-        label:
-          (typeof node.label === "string" && node.label) ||
-          shortIriTail(node.resourceIri) ||
-          kind ||
-          "rule",
-        resourceIri:
-          typeof node.resourceIri === "string" ? node.resourceIri : undefined,
-      });
-    }
-  };
-
-  walk(tree);
-  return { rules, premiseClaimIds };
-}
-
 interface DerivationProps {
   claim: HydratedClaim;
   claimsById: Map<number, HydratedClaim>;
@@ -155,8 +39,10 @@ interface DerivationProps {
   sim: WhatIfSimulation;
   whatIfMode: boolean;
   hoveredClaimId: number | null;
+  activeInferenceClaimId: number | null;
   onHoverClaim: (id: number | null) => void;
   onInspectClaim: (id: number) => void;
+  onInspectInference: (claimId: number) => void;
   onInspectEvidence: (
     id: number,
     span: { startOffset: number; endOffset: number } | null
@@ -184,8 +70,10 @@ function GentzenNode({
   sim,
   whatIfMode,
   hoveredClaimId,
+  activeInferenceClaimId,
   onHoverClaim,
   onInspectClaim,
+  onInspectInference,
   onInspectEvidence,
   onToggleWhatIfClaim,
   onToggleWhatIfEvidence,
@@ -204,7 +92,9 @@ function GentzenNode({
     effectiveStatus === "unverified" ||
     effectiveStatus === "retracted";
 
-  const { rules, premiseClaimIds } = extractProofParts(promo?.proof?.tree);
+  const { rules, premiseClaimIds, combinator } = extractProofParts(
+    promo?.proof?.tree
+  );
 
   // Use explicit Eigenius proof premises when available, otherwise CharmDec ledger premises
   const childIds = useMemo(() => {
@@ -288,33 +178,48 @@ function GentzenNode({
               )}
             </div>
 
-            <div className="w-full flex items-center gap-2 mt-1">
-              <div
-                className={`flex-1 ${
-                  failed
-                    ? "border-t border-dashed border-rose-400"
-                    : verified
-                      ? "border-t-[3px] border-double border-emerald-600 dark:border-emerald-400"
-                      : "border-t border-zinc-300 dark:border-zinc-700"
-                }`}
-              />
-              <span
-                className={`text-[10px] font-mono whitespace-nowrap ${
-                  isSimBroken
-                    ? "text-rose-500 dark:text-rose-400"
-                    : verified
-                      ? "text-emerald-700 dark:text-emerald-300 font-semibold"
-                      : "text-zinc-400 dark:text-zinc-500"
+            <div className="w-full flex items-center gap-1.5 mt-1">
+              <button
+                type="button"
+                onClick={() => onInspectInference(claim.id)}
+                title={
+                  rules[0]?.formula
+                    ? `${rules[0].label}: ${rules[0].formula} — Click to inspect grounding & inference`
+                    : `Click to inspect how ${ev.label} grounds ${claim.label}`
+                }
+                className={`group flex-1 flex items-center gap-2 py-0.5 px-1 -mx-1 rounded transition-colors ${
+                  activeInferenceClaimId === claim.id
+                    ? "bg-emerald-50/90 dark:bg-emerald-950/40 ring-1 ring-emerald-300 dark:ring-emerald-800"
+                    : "hover:bg-zinc-100/80 dark:hover:bg-zinc-800/60"
                 }`}
               >
-                {isDirectSimClaim
-                  ? "simulated retract"
-                  : isCascadedSimClaim
-                    ? "broken"
-                    : verified && rules[0]?.label
-                      ? rules[0].label
-                      : claim.effectiveKind}
-              </span>
+                <div
+                  className={`flex-1 ${
+                    failed
+                      ? "border-t border-dashed border-rose-400"
+                      : verified
+                        ? "border-t-[3px] border-double border-emerald-600 dark:border-emerald-400"
+                        : "border-t border-zinc-300 dark:border-zinc-700 group-hover:border-zinc-500 dark:group-hover:border-zinc-400"
+                  }`}
+                />
+                <span
+                  className={`text-[10px] font-mono whitespace-nowrap ${
+                    isSimBroken
+                      ? "text-rose-500 dark:text-rose-400"
+                      : verified
+                        ? "text-emerald-700 dark:text-emerald-300 font-semibold group-hover:underline"
+                        : "text-zinc-400 dark:text-zinc-500 group-hover:text-zinc-700 dark:group-hover:text-zinc-200 group-hover:underline"
+                  }`}
+                >
+                  {isDirectSimClaim
+                    ? "simulated retract"
+                    : isCascadedSimClaim
+                      ? "broken"
+                      : verified && rules[0]?.label
+                        ? rules[0].label
+                        : claim.effectiveKind}
+                </span>
+              </button>
               {verified && promo && !failed && (
                 <button
                   type="button"
@@ -383,7 +288,13 @@ function GentzenNode({
   // Compound derivation step (premises side-by-side above the bar, rule on the right, conclusion below)
   const ruleLabel =
     rules[0]?.label ||
-    (claim.effectiveKind === "marked" ? "synthesis" : claim.effectiveKind);
+    (combinator === "sum"
+      ? "Sum (∨)"
+      : combinator === "or"
+        ? "or (∨)"
+        : claim.effectiveKind === "marked"
+          ? "synthesis"
+          : claim.effectiveKind);
 
   return (
     <div className="inline-flex flex-col items-center">
@@ -401,8 +312,10 @@ function GentzenNode({
               sim={sim}
               whatIfMode={whatIfMode}
               hoveredClaimId={hoveredClaimId}
+              activeInferenceClaimId={activeInferenceClaimId}
               onHoverClaim={onHoverClaim}
               onInspectClaim={onInspectClaim}
+              onInspectInference={onInspectInference}
               onInspectEvidence={onInspectEvidence}
               onToggleWhatIfClaim={onToggleWhatIfClaim}
               onToggleWhatIfEvidence={onToggleWhatIfEvidence}
@@ -413,29 +326,49 @@ function GentzenNode({
         })}
       </div>
 
-      {/* Horizontal Gentzen inference bar + rule name */}
-      <div className="w-full flex items-center gap-3">
-        <div
-          className={`flex-1 ${
-            failed
-              ? "border-t-2 border-dashed border-rose-500"
+      {/* Horizontal Gentzen inference bar + rule name (clickable to inspect how premises combine) */}
+      <div className="w-full flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => onInspectInference(claim.id)}
+          title={
+            rules[0]?.description || rules[0]?.formula
+              ? `${ruleLabel}: ${rules[0].description || rules[0].formula} — Click to inspect inference step`
+              : `Click to inspect how premises combine into ${claim.label}`
+          }
+          className={`group flex-1 flex items-center gap-3 py-1 px-1.5 -mx-1.5 rounded-md transition-colors ${
+            activeInferenceClaimId === claim.id
+              ? verified
+                ? "bg-emerald-50/90 dark:bg-emerald-950/40 ring-1 ring-emerald-300 dark:ring-emerald-800"
+                : "bg-zinc-100/90 dark:bg-zinc-800/70 ring-1 ring-zinc-300 dark:ring-zinc-700"
               : verified
-                ? "border-t-[3px] border-double border-emerald-600 dark:border-emerald-400"
-                : "border-t-[1.5px] border-zinc-400 dark:border-zinc-500"
+                ? "hover:bg-emerald-50/60 dark:hover:bg-emerald-950/30"
+                : "hover:bg-zinc-100/80 dark:hover:bg-zinc-800/60"
           }`}
-        />
-        <div className="flex items-center gap-2 whitespace-nowrap">
+        >
+          <div
+            className={`flex-1 ${
+              failed
+                ? "border-t-2 border-dashed border-rose-500"
+                : verified
+                  ? "border-t-[3px] border-double border-emerald-600 dark:border-emerald-400"
+                  : "border-t-[1.5px] border-zinc-400 dark:border-zinc-500 group-hover:border-zinc-600 dark:group-hover:border-zinc-300"
+            }`}
+          />
           <span
-            className={`font-mono text-[11px] ${
+            className={`font-mono text-[11px] whitespace-nowrap ${
               failed
                 ? "text-rose-600 dark:text-rose-400 line-through"
                 : verified
-                  ? "text-emerald-700 dark:text-emerald-300 font-semibold"
-                  : "text-zinc-500 dark:text-zinc-400"
+                  ? "text-emerald-700 dark:text-emerald-300 font-semibold group-hover:underline"
+                  : "text-zinc-500 dark:text-zinc-400 group-hover:text-zinc-900 dark:group-hover:text-zinc-100 group-hover:underline"
             }`}
           >
             {ruleLabel}
           </span>
+        </button>
+
+        <div className="flex items-center gap-2 whitespace-nowrap">
           {verified && promo && (
             failed ? (
               <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
@@ -516,13 +449,18 @@ export default function ProofsTab() {
   const snapshot = useWorkspaceStore(s => s.snapshot);
   const focusClaim = useWorkspaceStore(s => s.focusClaim);
   const focusEvidence = useWorkspaceStore(s => s.focusEvidence);
+  const inspectInference = useWorkspaceStore(s => s.inspectInference);
   const inspectEigeniusLayer = useWorkspaceStore(s => s.inspectEigeniusLayer);
+  const inspectorTarget = useWorkspaceStore(s => s.inspectorTarget);
   const whatIfEvidenceIds = useWorkspaceStore(s => s.whatIfEvidenceIds);
   const whatIfClaimIds = useWorkspaceStore(s => s.whatIfClaimIds);
   const whatIfMode = useWorkspaceStore(s => s.whatIfMode);
   const setWhatIfMode = useWorkspaceStore(s => s.setWhatIfMode);
   const toggleWhatIfEvidence = useWorkspaceStore(s => s.toggleWhatIfEvidence);
   const toggleWhatIfClaim = useWorkspaceStore(s => s.toggleWhatIfClaim);
+
+  const activeInferenceClaimId =
+    inspectorTarget?.kind === "inference" ? inspectorTarget.claimId : null;
 
   const [hoveredByRoot, setHoveredByRoot] = useState<Record<number, number | null>>(
     {}
@@ -557,19 +495,10 @@ export default function ProofsTab() {
     [snapshot?.evidence]
   );
 
-  const promoByClaimId = useMemo(() => {
-    const map = new Map<number, EigeniusPromotionRecord>();
-    for (const p of snapshot?.promotions || []) {
-      if (p.targetType !== "claim") continue;
-      const cid = Number(p.targetId);
-      if (!Number.isFinite(cid)) continue;
-      const prev = map.get(cid);
-      const score = (r: EigeniusPromotionRecord) =>
-        (r.proof ? 4 : 0) + (isVerifiedVerdict(r.verdict) ? 2 : 0) + 1;
-      if (!prev || score(p) > score(prev)) map.set(cid, p);
-    }
-    return map;
-  }, [snapshot?.promotions]);
+  const promoByClaimId = useMemo(
+    () => buildBestPromoByClaimId(snapshot?.promotions, isVerifiedVerdict),
+    [snapshot?.promotions]
+  );
 
   // Top-level derived conclusions: active claims that either have premises or an Eigenius proof,
   // and aren't solely an intermediate premise of another derived conclusion.
@@ -683,10 +612,12 @@ export default function ProofsTab() {
                     sim={sim}
                     whatIfMode={whatIfMode}
                     hoveredClaimId={hoveredId}
+                    activeInferenceClaimId={activeInferenceClaimId}
                     onHoverClaim={id =>
                       setHoveredByRoot(prev => ({ ...prev, [root.id]: id }))
                     }
                     onInspectClaim={id => focusClaim(id, false)}
+                    onInspectInference={inspectInference}
                     onInspectEvidence={(id, span) => focusEvidence(id, span)}
                     onToggleWhatIfClaim={toggleWhatIfClaim}
                     onToggleWhatIfEvidence={toggleWhatIfEvidence}
@@ -711,7 +642,7 @@ export default function ProofsTab() {
                   </span>
                 ) : (
                   <span className="text-zinc-400/80">
-                    Hover any premise to preview its verbatim anchor · Click to inspect
+                    Hover any premise for its verbatim anchor · Click any claim or inference bar to inspect
                   </span>
                 )}
               </div>
@@ -746,8 +677,10 @@ export default function ProofsTab() {
                     sim={sim}
                     whatIfMode={whatIfMode}
                     hoveredClaimId={null}
+                    activeInferenceClaimId={activeInferenceClaimId}
                     onHoverClaim={() => {}}
                     onInspectClaim={id => focusClaim(id, false)}
+                    onInspectInference={inspectInference}
                     onInspectEvidence={(id, span) => focusEvidence(id, span)}
                     onToggleWhatIfClaim={toggleWhatIfClaim}
                     onToggleWhatIfEvidence={toggleWhatIfEvidence}
