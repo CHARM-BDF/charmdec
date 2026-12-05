@@ -409,6 +409,7 @@ export async function executeEpistemicScript(
         evidenceId?: number;
         anchor?: AnchorSpec;
         premises?: number[];
+        premiseGroups?: number[][];
         reasoning?: string;
         sourceIds?: string[];
       };
@@ -437,6 +438,9 @@ export async function executeEpistemicScript(
         anchorVerified,
         hasLocator: locatorOk,
         premises: spec.premises ?? [],
+        ...(spec.premiseGroups !== undefined
+          ? { premiseGroups: spec.premiseGroups }
+          : {}),
         statement: spec.statement,
         reasoning: spec.reasoning,
         anchor: spec.anchor,
@@ -509,6 +513,15 @@ export async function executeEpistemicScript(
               ? (typeof spec.evidence === "number" ? spec.evidence : spec.evidence.id)
               : spec.evidenceId,
             premises: (spec.premises || []).map(p => typeof p === "number" ? p : p.claimId ?? p.id),
+            ...(Array.isArray(spec.premiseGroups)
+              ? {
+                  premiseGroups: spec.premiseGroups.map(g =>
+                    (Array.isArray(g) ? g : []).map(p =>
+                      typeof p === "number" ? p : p.claimId ?? p.id
+                    )
+                  ),
+                }
+              : {}),
           };
           const raw = await __host_claim(JSON.stringify(normalized));
           return JSON.parse(raw);

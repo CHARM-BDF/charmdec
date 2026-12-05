@@ -86,6 +86,7 @@ function GentzenNode({
   const isDirectSimClaim = sim.simulatedClaimIds.has(claim.id);
   const isCascadedSimClaim = sim.cascadedClaimIds.has(claim.id);
   const isSimBroken = isDirectSimClaim || isCascadedSimClaim;
+  const degraded = sim.degradedClaimIds.get(claim.id);
   const failed =
     effectiveStatus === "premise_failed" ||
     effectiveStatus === "rejected" ||
@@ -292,9 +293,11 @@ function GentzenNode({
       ? "Sum (∨)"
       : combinator === "or"
         ? "or (∨)"
-        : claim.effectiveKind === "marked"
-          ? "synthesis"
-          : claim.effectiveKind);
+        : claim.premiseGroups.length > 1
+          ? `∨ (${claim.premiseGroups.length} paths)`
+          : claim.effectiveKind === "marked"
+            ? "synthesis"
+            : claim.effectiveKind);
 
   return (
     <div className="inline-flex flex-col items-center">
@@ -392,6 +395,14 @@ function GentzenNode({
               {isDirectSimClaim ? "retracted (what-if)" : "premise failed"}
             </span>
           )}
+          {degraded && !failed && (
+            <span
+              title={`What-If: ${degraded.surviving} of ${degraded.total} disjunctive support paths remain intact`}
+              className="px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300"
+            >
+              survives ({degraded.surviving}/{degraded.total} paths)
+            </span>
+          )}
         </div>
       </div>
 
@@ -415,9 +426,11 @@ function GentzenNode({
             ? "bg-amber-50 dark:bg-amber-950/40 ring-1 ring-amber-400 dark:ring-amber-700"
             : isCascadedSimClaim
               ? "bg-rose-50/70 dark:bg-rose-950/30 ring-1 ring-rose-300 dark:ring-rose-800/80"
-              : whatIfMode
-                ? "hover:bg-amber-50/80 dark:hover:bg-amber-950/30 hover:ring-1 hover:ring-amber-300 dark:hover:ring-amber-800"
-                : "hover:bg-zinc-50 dark:hover:bg-zinc-900"
+              : degraded
+                ? "bg-amber-50/50 dark:bg-amber-950/25 ring-1 ring-dashed ring-amber-400 dark:ring-amber-700"
+                : whatIfMode
+                  ? "hover:bg-amber-50/80 dark:hover:bg-amber-950/30 hover:ring-1 hover:ring-amber-300 dark:hover:ring-amber-800"
+                  : "hover:bg-zinc-50 dark:hover:bg-zinc-900"
         }`}
       >
         <span

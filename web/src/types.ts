@@ -76,6 +76,8 @@ export interface HydratedEvidence extends EvidenceRecord {
 
 export interface HydratedClaim extends ClaimRecord {
   label: string;
+  /** Flattened unique union of all claim IDs across `premiseGroups`. */
+  premises: number[];
   meta: ClaimMeta;
 }
 

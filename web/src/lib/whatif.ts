@@ -1,9 +1,18 @@
 import {
+  isGroupHealthy,
+  type ClaimStatus,
+} from "../../../core/src/ledger.ts";
+import {
   retractClaim,
   retractEvidence,
   type Ledger,
 } from "../../../core/src/ops.ts";
-import type { ClaimStatus, EigeniusPromotionRecord } from "../types.ts";
+import type { EigeniusPromotionRecord } from "../types.ts";
+
+export interface DegradedSupportInfo {
+  surviving: number;
+  total: number;
+}
 
 export interface WhatIfSimulation {
   isActive: boolean;
@@ -15,6 +24,11 @@ export interface WhatIfSimulation {
   brokenClaimIds: Set<number>;
   /** Downstream claims broken solely via cascade (excluding directly toggled claims). */
   cascadedClaimIds: Set<number>;
+  /**
+   * Disjunctive claims that lost >= 1 support path under the simulated retraction
+   * yet still survive via another intact premise group (`surviving > 0 && surviving < total`).
+   */
+  degradedClaimIds: Map<number, DegradedSupportInfo>;
   /** Counterfactual status for each claim index. */
   simulatedClaimStatus: Map<number, ClaimStatus>;
   /** Eigenius layers containing any broken claim or broken evidence. */
@@ -36,6 +50,7 @@ export function simulateRetractions(
   const brokenEvidenceIds = new Set<number>();
   const brokenClaimIds = new Set<number>();
   const cascadedClaimIds = new Set<number>();
+  const degradedClaimIds = new Map<number, DegradedSupportInfo>();
   const simulatedClaimStatus = new Map<number, ClaimStatus>();
   const invalidatedLayerIds = new Set<string>();
 
@@ -51,6 +66,7 @@ export function simulateRetractions(
       brokenEvidenceIds,
       brokenClaimIds,
       cascadedClaimIds,
+      degradedClaimIds,
       simulatedClaimStatus,
       invalidatedLayerIds,
     };
@@ -83,6 +99,20 @@ export function simulateRetractions(
       if (!simulatedClaimIds.has(i)) {
         cascadedClaimIds.add(i);
       }
+    } else if (
+      (after === "certified" || after === "inferred") &&
+      ledger.claims[i].premiseGroups.length > 1
+    ) {
+      const groups = ledger.claims[i].premiseGroups;
+      let beforeHealthy = 0;
+      let afterHealthy = 0;
+      for (const grp of groups) {
+        if (grp.length > 0 && isGroupHealthy(ledger.claims, grp, i)) beforeHealthy++;
+        if (grp.length > 0 && isGroupHealthy(sim.claims, grp, i)) afterHealthy++;
+      }
+      if (afterHealthy > 0 && afterHealthy < beforeHealthy) {
+        degradedClaimIds.set(i, { surviving: afterHealthy, total: groups.length });
+      }
     }
   }
 
@@ -103,6 +133,7 @@ export function simulateRetractions(
     brokenEvidenceIds,
     brokenClaimIds,
     cascadedClaimIds,
+    degradedClaimIds,
     simulatedClaimStatus,
     invalidatedLayerIds,
   };

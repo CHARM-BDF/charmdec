@@ -242,6 +242,29 @@ export function extractProofParts(
   return { rules, verdicts, premiseClaimIds, combinator, operatorLabel, expr };
 }
 
+export function combinatorExprFromPremiseGroups(
+  premiseGroups: number[][]
+): CombinatorExpr | null {
+  const nonEmpty = premiseGroups.filter(g => g.length > 0);
+  if (nonEmpty.length === 0) return null;
+
+  const groupToExpr = (grp: number[]): CombinatorExpr =>
+    grp.length === 1
+      ? { kind: "claim", claimId: grp[0] }
+      : {
+          kind: "and",
+          sourceKind: "and",
+          children: grp.map(id => ({ kind: "claim", claimId: id })),
+        };
+
+  if (nonEmpty.length === 1) return groupToExpr(nonEmpty[0]);
+  return {
+    kind: "or",
+    sourceKind: "or",
+    children: nonEmpty.map(groupToExpr),
+  };
+}
+
 export function formatCombinatorExpr(
   expr: CombinatorExpr,
   claimsById: Map<number, HydratedClaim>,
@@ -317,20 +340,24 @@ export function describeEpistemicRule(
   ev: HydratedEvidence | undefined,
   verified: boolean
 ): string {
+  const disjNote =
+    claim.premiseGroups.length > 1
+      ? ` Disjunctive support (${claim.premiseGroups.length} independent paths): survives as long as at least one path holds.`
+      : "";
   if (verified) {
-    return "Formally checked by the Eigenius kernel (Verdict: Holds) over the promoted layer.";
+    return `Formally checked by the Eigenius kernel (Verdict: Holds) over the promoted layer.${disjNote}`;
   }
   if (claim.effectiveKind === "marked") {
-    return "CharmDec synthesis (marked): combines upstream premises via agent reasoning without a formal kernel proof, so its ledger status is capped at inferred.";
+    return `CharmDec synthesis (marked): combines upstream premises via agent reasoning without a formal kernel proof, so its ledger status is capped at inferred.${disjNote}`;
   }
   if (claim.effectiveKind === "derived") {
     const hasInferredPremise = premises.some(p => p.status === "inferred");
-    if (hasInferredPremise) {
-      return "Derived computation (derived), capped at inferred by the epistemic ceiling because at least one upstream premise is inferred.";
+    if (hasInferredPremise && claim.status === "inferred") {
+      return `Derived computation (derived), capped at inferred by the epistemic ceiling because every surviving premise path includes an inferred premise.${disjNote}`;
     }
     return ev
-      ? `Derived computation (derived) grounded in ${ev.label} with verified anchor witness and certified premises.`
-      : "Derived computation (derived) combining certified upstream premises.";
+      ? `Derived computation (derived) grounded in ${ev.label} with verified anchor witness and certified premises.${disjNote}`
+      : `Derived computation (derived) combining certified upstream premises.${disjNote}`;
   }
   if (ev) {
     return `Direct ${claim.effectiveKind} grounding from ${ev.label} (${ev.toolClass}) via verified anchor witness.`;

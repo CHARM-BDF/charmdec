@@ -39,7 +39,7 @@ function normalizeSpecLedger(rawLedger: unknown): Ledger {
       evidenceId: unknown;
       anchorVerified: boolean;
       hasLocator: boolean;
-      premises: number[];
+      premiseGroups: number[][];
       supersedes: unknown;
       supersededBy: unknown;
       retracted: boolean;
@@ -61,7 +61,7 @@ function normalizeSpecLedger(rawLedger: unknown): Ledger {
       evidenceId: decodeOptId(c.evidenceId),
       anchorVerified: c.anchorVerified,
       hasLocator: c.hasLocator,
-      premises: c.premises,
+      premiseGroups: c.premiseGroups,
       supersedes: decodeOptId(c.supersedes),
       supersededBy: decodeOptId(c.supersededBy),
       retracted: c.retracted,
@@ -161,7 +161,7 @@ test("quint-connect MBT directly against real SqliteLedgerStore (40 traces)", as
                 evidenceId: decodeOptId(picks.evOpt),
                 anchorVerified: picks.anchorOk as boolean,
                 hasLocator: picks.hasLoc as boolean,
-                premises: picks.premises as number[],
+                premiseGroups: picks.premiseGroups as number[][],
               });
               return;
             case "supersedeClaimAction":
@@ -172,7 +172,7 @@ test("quint-connect MBT directly against real SqliteLedgerStore (40 traces)", as
                 evidenceId: decodeOptId(picks.evOpt),
                 anchorVerified: picks.anchorOk as boolean,
                 hasLocator: picks.hasLoc as boolean,
-                premises: picks.premises as number[],
+                premiseGroups: picks.premiseGroups as number[][],
               });
               return;
             case "retractClaimAction":

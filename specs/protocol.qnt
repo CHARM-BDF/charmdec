@@ -79,16 +79,16 @@ module protocol {
     val hasEv = hasEvidenceId(evList, c.evidenceId)
     val tc = if (hasEv) evList[OptId_id(c.evidenceId)].toolClass else "unclassified"
     val isSup = OptId_is_present(c.supersededBy)
-    val ordered = allPremiseRefsInOrder(c.premises, idx, acc.length())
-    val brokenP = if (ordered) hasBrokenPremise(acc, c.premises) else false
-    val inferredP = if (ordered) hasInferredPremise(acc, c.premises) else false
+    val ordered = allPremiseGroupsWellFormed(c.premiseGroups, idx, acc.length())
+    val brokenP = if (ordered and c.premiseGroups.length() > 0) not(hasHealthyPremiseGroup(acc, c.premiseGroups, idx)) else false
+    val inferredP = if (ordered and c.premiseGroups.length() > 0 and not(brokenP)) not(hasCertifiedPremiseGroup(acc, c.premiseGroups, idx)) else false
     tuples(
       allowedEffectiveKinds(c.claimedKind, hasEv, tc),
       ALL_CLAIM_STATUSES
     ).filter(pair =>
       val effKind = pair._1
       val finalSt = pair._2
-      allowedLocalStatuses(effKind, evList, c.evidenceId, c.anchorVerified, c.premises.length(), c.retracted, isSup)
+      allowedLocalStatuses(effKind, evList, c.evidenceId, c.anchorVerified, c.premiseGroups.length(), c.retracted, isSup)
         .exists(localSt =>
           propagateClaimStatus_ensures(localSt, ordered, brokenP, inferredP, finalSt)
         )
@@ -132,7 +132,7 @@ module protocol {
   var mbtEvId: OptId
   var mbtAnchorOk: bool
   var mbtHasLocator: bool
-  var mbtPremises: List[int]
+  var mbtPremiseGroups: List[List[int]]
 
   action init = all {
     ledger' = { evidence: [], claims: [] },
@@ -152,7 +152,7 @@ module protocol {
     mbtEvId' = Absent,
     mbtAnchorOk' = false,
     mbtHasLocator' = false,
-    mbtPremises' = [],
+    mbtPremiseGroups' = [],
   }
 
   // Action 1: Start an async MCP tool call or script step (can run concurrently)
@@ -182,7 +182,7 @@ module protocol {
       mbtEvId' = mbtEvId,
       mbtAnchorOk' = mbtAnchorOk,
       mbtHasLocator' = mbtHasLocator,
-      mbtPremises' = mbtPremises,
+      mbtPremiseGroups' = mbtPremiseGroups,
     }
   }
 
@@ -221,7 +221,7 @@ module protocol {
       mbtEvId' = mbtEvId,
       mbtAnchorOk' = mbtAnchorOk,
       mbtHasLocator' = mbtHasLocator,
-      mbtPremises' = mbtPremises,
+      mbtPremiseGroups' = mbtPremiseGroups,
     }
   }
 
@@ -247,7 +247,7 @@ module protocol {
       mbtEvId' = mbtEvId,
       mbtAnchorOk' = mbtAnchorOk,
       mbtHasLocator' = mbtHasLocator,
-      mbtPremises' = mbtPremises,
+      mbtPremiseGroups' = mbtPremiseGroups,
     }
   }
 
@@ -280,7 +280,7 @@ module protocol {
       mbtEvId' = mbtEvId,
       mbtAnchorOk' = mbtAnchorOk,
       mbtHasLocator' = mbtHasLocator,
-      mbtPremises' = mbtPremises,
+      mbtPremiseGroups' = mbtPremiseGroups,
     }
   }
 
@@ -294,21 +294,22 @@ module protocol {
     nondet anchorOk = Set(true, false).oneOf()
     nondet hasLoc = Set(true, false).oneOf()
     val claimIdxSet = ledger.claims.indices()
-    val singlePremises = claimIdxSet.map(i => [i])
-    val pairPremises = tuples(claimIdxSet, claimIdxSet).map(p => [p._1, p._2])
-    val badPremises = Set([ledger.claims.length()]) // self-reference negative control
-    val premiseChoices: Set[List[int]] =
-      Set([]).union(singlePremises).union(pairPremises).union(badPremises)
-    nondet premises = premiseChoices.oneOf()
+    val singlePremises = claimIdxSet.map(i => [[i]])
+    val conjPairPremises = tuples(claimIdxSet, claimIdxSet).map(p => [[p._1, p._2]])
+    val disjPairPremises = tuples(claimIdxSet, claimIdxSet).map(p => [[p._1], [p._2]])
+    val badPremises = Set([[ledger.claims.length()]], [[]]) // self-reference & empty-group negative controls
+    val premiseGroupChoices: Set[List[List[int]]] =
+      Set([]).union(singlePremises).union(conjPairPremises).union(disjPairPremises).union(badPremises)
+    nondet premiseGroups = premiseGroupChoices.oneOf()
     val newId = ledger.claims.length()
     val hasEv = hasEvidenceId(ledger.evidence, evOpt)
     val tc = if (hasEv) ledger.evidence[OptId_id(evOpt)].toolClass else "unclassified"
     // Nondeterministically pick ANY kind/status permitted by the LemmaScript contracts!
     nondet effKind = allowedEffectiveKinds(kind, hasEv, tc).oneOf()
-    nondet localSt = allowedLocalStatuses(effKind, ledger.evidence, evOpt, anchorOk, premises.length(), false, false).oneOf()
-    val ordered = allPremiseRefsInOrder(premises, newId, ledger.claims.length())
-    val brokenP = if (ordered) hasBrokenPremise(ledger.claims, premises) else false
-    val inferredP = if (ordered) hasInferredPremise(ledger.claims, premises) else false
+    nondet localSt = allowedLocalStatuses(effKind, ledger.evidence, evOpt, anchorOk, premiseGroups.length(), false, false).oneOf()
+    val ordered = allPremiseGroupsWellFormed(premiseGroups, newId, ledger.claims.length())
+    val brokenP = if (ordered and premiseGroups.length() > 0) not(hasHealthyPremiseGroup(ledger.claims, premiseGroups, newId)) else false
+    val inferredP = if (ordered and premiseGroups.length() > 0 and not(brokenP)) not(hasCertifiedPremiseGroup(ledger.claims, premiseGroups, newId)) else false
     nondet finalSt = allowedFinalStatuses(localSt, ordered, brokenP, inferredP).oneOf()
     val newClaim: ClaimRecord = {
       id: newId,
@@ -317,7 +318,7 @@ module protocol {
       evidenceId: evOpt,
       anchorVerified: anchorOk,
       hasLocator: hasLoc,
-      premises: premises,
+      premiseGroups: premiseGroups,
       supersedes: Absent,
       supersededBy: Absent,
       retracted: false,
@@ -325,7 +326,7 @@ module protocol {
     }
     val nextLedger = { evidence: ledger.evidence, claims: ledger.claims.append(newClaim) }
     all {
-      assertClaim_requires(ledger, kind, evOpt, anchorOk, hasLoc, premises),
+      assertClaim_requires(ledger, kind, evOpt, anchorOk, hasLoc, premiseGroups),
       pendingCalls' = pendingCalls,
       nextCallId' = nextCallId,
       ledger' = nextLedger,
@@ -343,7 +344,7 @@ module protocol {
       mbtEvId' = evOpt,
       mbtAnchorOk' = anchorOk,
       mbtHasLocator' = hasLoc,
-      mbtPremises' = premises,
+      mbtPremiseGroups' = premiseGroups,
     }
   }
 
@@ -359,9 +360,9 @@ module protocol {
     nondet evOpt = evOpts.oneOf()
     nondet anchorOk = Set(true, false).oneOf()
     nondet hasLoc = Set(true, false).oneOf()
-    val premiseChoices: Set[List[int]] =
-      Set([]).union(ledger.claims.indices().filter(i => i != oldId).map(i => [i]))
-    nondet premises = premiseChoices.oneOf()
+    val premiseGroupChoices: Set[List[List[int]]] =
+      Set([]).union(ledger.claims.indices().filter(i => i != oldId).map(i => [[i]]))
+    nondet premiseGroups = premiseGroupChoices.oneOf()
     val newId = ledger.claims.length()
     val updatedPrior = ledger.claims.foldl([], (acc, c) =>
       if (c.id == oldId and OptId_is_absent(c.supersededBy))
@@ -373,10 +374,10 @@ module protocol {
     val hasEv = hasEvidenceId(ledger.evidence, evOpt)
     val tc = if (hasEv) ledger.evidence[OptId_id(evOpt)].toolClass else "unclassified"
     nondet effKind = allowedEffectiveKinds(kind, hasEv, tc).oneOf()
-    nondet localSt = allowedLocalStatuses(effKind, ledger.evidence, evOpt, anchorOk, premises.length(), false, false).oneOf()
-    val ordered = allPremiseRefsInOrder(premises, newId, recomputedPrior.length())
-    val brokenP = if (ordered) hasBrokenPremise(recomputedPrior, premises) else false
-    val inferredP = if (ordered) hasInferredPremise(recomputedPrior, premises) else false
+    nondet localSt = allowedLocalStatuses(effKind, ledger.evidence, evOpt, anchorOk, premiseGroups.length(), false, false).oneOf()
+    val ordered = allPremiseGroupsWellFormed(premiseGroups, newId, recomputedPrior.length())
+    val brokenP = if (ordered and premiseGroups.length() > 0) not(hasHealthyPremiseGroup(recomputedPrior, premiseGroups, newId)) else false
+    val inferredP = if (ordered and premiseGroups.length() > 0 and not(brokenP)) not(hasCertifiedPremiseGroup(recomputedPrior, premiseGroups, newId)) else false
     nondet finalSt = allowedFinalStatuses(localSt, ordered, brokenP, inferredP).oneOf()
     val replacement: ClaimRecord = {
       id: newId,
@@ -385,7 +386,7 @@ module protocol {
       evidenceId: evOpt,
       anchorVerified: anchorOk,
       hasLocator: hasLoc,
-      premises: premises,
+      premiseGroups: premiseGroups,
       supersedes: Present({ id: oldId }),
       supersededBy: Absent,
       retracted: false,
@@ -393,7 +394,7 @@ module protocol {
     }
     val nextLedger = { evidence: ledger.evidence, claims: recomputedPrior.append(replacement) }
     all {
-      supersedeClaim_requires(ledger, oldId, kind, evOpt, anchorOk, hasLoc, premises),
+      supersedeClaim_requires(ledger, oldId, kind, evOpt, anchorOk, hasLoc, premiseGroups),
       pendingCalls' = pendingCalls,
       nextCallId' = nextCallId,
       ledger' = nextLedger,
@@ -411,7 +412,7 @@ module protocol {
       mbtEvId' = evOpt,
       mbtAnchorOk' = anchorOk,
       mbtHasLocator' = hasLoc,
-      mbtPremises' = premises,
+      mbtPremiseGroups' = premiseGroups,
     }
   }
 
@@ -444,7 +445,7 @@ module protocol {
       mbtEvId' = mbtEvId,
       mbtAnchorOk' = mbtAnchorOk,
       mbtHasLocator' = mbtHasLocator,
-      mbtPremises' = mbtPremises,
+      mbtPremiseGroups' = mbtPremiseGroups,
     }
   }
 
@@ -468,7 +469,7 @@ module protocol {
     mbtEvId' = mbtEvId,
     mbtAnchorOk' = mbtAnchorOk,
     mbtHasLocator' = mbtHasLocator,
-    mbtPremises' = mbtPremises,
+    mbtPremiseGroups' = mbtPremiseGroups,
   }
 
   action step = any {
@@ -549,13 +550,13 @@ module protocol {
           c.effectiveKind != "marked" and OptId_is_present(c.evidenceId) and
           evidenceUsable(ledger.evidence, c.evidenceId) and not(c.anchorVerified))
           implies (c.status == "unverified" or c.status == "rejected"),
-        // Marked claims require at least one premise
+        // Marked claims require at least one premise group
         (OptId_is_absent(c.supersededBy) and not(c.retracted) and
-          c.effectiveKind == "marked" and c.premises.length() == 0)
+          c.effectiveKind == "marked" and c.premiseGroups.length() == 0)
           implies (c.status == "rejected"),
-        // Derived claims without evidence require at least one premise
+        // Derived claims without evidence require at least one premise group
         (OptId_is_absent(c.supersededBy) and not(c.retracted) and
-          c.effectiveKind == "derived" and OptId_is_absent(c.evidenceId) and c.premises.length() == 0)
+          c.effectiveKind == "derived" and OptId_is_absent(c.evidenceId) and c.premiseGroups.length() == 0)
           implies (c.status == "rejected"),
       }
     )
@@ -564,13 +565,15 @@ module protocol {
     ledger.claims.indices().forall(i =>
       val c = ledger.claims[i]
       and {
-        // Active grounded claims must only reference earlier non-broken claims
+        // Active grounded claims must have well-formed non-empty earlier premise groups
+        // and (if non-leaf) at least one healthy support group
         (c.status == "certified" or c.status == "inferred") implies (
-          allPremiseRefsInOrder(c.premises, i, ledger.claims.length()) and
-          not(hasBrokenPremise(ledger.claims, c.premises))
+          allPremiseGroupsWellFormed(c.premiseGroups, i, ledger.claims.length()) and
+          (c.premiseGroups.length() == 0 or hasHealthyPremiseGroup(ledger.claims, c.premiseGroups, i))
         ),
-        // Epistemic ceiling: no certified claim rests on an inferred premise
-        (c.status == "certified") implies not(hasInferredPremise(ledger.claims, c.premises)),
+        // Epistemic ceiling: certified claims with premises must have at least one all-certified support group
+        (c.status == "certified" and c.premiseGroups.length() > 0) implies
+          hasCertifiedPremiseGroup(ledger.claims, c.premiseGroups, i),
       }
     )
 

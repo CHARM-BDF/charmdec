@@ -299,7 +299,18 @@ export const CHARMDEC_MCP_TOOL_LIST = [
                 },
                 required: ["type"],
               },
-              premises: { type: "array", items: { type: "string" } },
+              premises: {
+                type: "array",
+                items: { type: "string" },
+                description:
+                  "Conjunctive upstream premises (all required; shorthand for premiseGroups: [premises]).",
+              },
+              premiseGroups: {
+                type: "array",
+                items: { type: "array", items: { type: "string" } },
+                description:
+                  "Optional disjunctive normal form (DNF) support groups: [['C1'], ['C2']] means C1 ∨ C2; [['C1', 'C3'], ['C2', 'C3']] means (C1 ∨ C2) ∧ C3. Each group must be non-empty.",
+              },
               reasoning: { type: "string" },
               sourceIds: { type: "array", items: { type: "string" } },
               supersedes: { type: "string" },
@@ -545,6 +556,13 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
               evidence:
                 c.evidenceId.tag === "present" ? `E${c.evidenceId.id + 1}` : null,
               premises: c.premises.map(p => `C${p + 1}`),
+              ...(c.premiseGroups.length > 0
+                ? {
+                    premiseGroups: c.premiseGroups.map(g =>
+                      g.map(p => `C${p + 1}`)
+                    ),
+                  }
+                : {}),
               anchorVerified: c.anchorVerified,
               anchorReason: c.meta.witness?.reason,
               sourceIds: c.meta.sourceIds,
@@ -770,15 +788,23 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
               }
             }
 
-            const premises: number[] = [];
-            for (const p of (item.premises as unknown[]) || []) {
+            const resolvePremiseRef = (p: unknown): number => {
               if (typeof p === "string" && localMap.has(p)) {
-                premises.push(localMap.get(p)!);
-              } else {
-                const idx = parseIndex(p, "C");
-                premises.push(idx !== null ? idx : -1);
+                return localMap.get(p)!;
               }
+              const idx = parseIndex(p, "C");
+              return idx !== null ? idx : -1;
+            };
+
+            let premiseGroups: number[][] | undefined;
+            if (Array.isArray(item.premiseGroups)) {
+              premiseGroups = (item.premiseGroups as unknown[]).map(grp =>
+                Array.isArray(grp) ? grp.map(resolvePremiseRef) : []
+              );
             }
+            const premises: number[] = Array.isArray(item.premises)
+              ? (item.premises as unknown[]).map(resolvePremiseRef)
+              : [];
 
             const sourceIds = Array.isArray(item.sourceIds)
               ? item.sourceIds.map(String)
@@ -799,6 +825,7 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
                     anchorVerified,
                     hasLocator: locatorOk,
                     premises,
+                    ...(premiseGroups !== undefined ? { premiseGroups } : {}),
                     statement: String(item.statement || ""),
                     reasoning: item.reasoning ? String(item.reasoning) : undefined,
                     anchor: item.anchor as AnchorSpec | undefined,
@@ -811,6 +838,7 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
                     anchorVerified,
                     hasLocator: locatorOk,
                     premises,
+                    ...(premiseGroups !== undefined ? { premiseGroups } : {}),
                     statement: String(item.statement || ""),
                     reasoning: item.reasoning ? String(item.reasoning) : undefined,
                     anchor: item.anchor as AnchorSpec | undefined,

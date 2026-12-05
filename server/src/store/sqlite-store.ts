@@ -5,6 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import {
   apply,
   emptyLedger,
+  flattenPremiseGroups,
+  normalizePremiseGroups,
   replayOps,
   summarizeLedger,
   type Ledger,
@@ -76,7 +78,8 @@ export interface AssertClaimInput {
   evidenceId: OptId;
   anchorVerified: boolean;
   hasLocator: boolean;
-  premises: number[];
+  premises?: number[];
+  premiseGroups?: number[][];
   statement: string;
   reasoning?: string;
   anchor?: AnchorSpec;
@@ -485,7 +488,7 @@ export class SqliteLedgerStore {
       evidenceId: input.evidenceId,
       anchorVerified: input.anchorVerified,
       hasLocator: input.hasLocator,
-      premises: input.premises,
+      premiseGroups: normalizePremiseGroups(input.premises, input.premiseGroups),
     };
     const ledger = this.dispatchOp(workspaceId, op);
     const claimId = ledger.claims.length - 1;
@@ -519,7 +522,7 @@ export class SqliteLedgerStore {
       evidenceId: input.evidenceId,
       anchorVerified: input.anchorVerified,
       hasLocator: input.hasLocator,
-      premises: input.premises,
+      premiseGroups: normalizePremiseGroups(input.premises, input.premiseGroups),
     };
     const ledger = this.dispatchOp(workspaceId, op);
     const claimId = ledger.claims.length - 1;
@@ -1113,6 +1116,7 @@ export class SqliteLedgerStore {
     const claims: HydratedClaim[] = ledger.claims.map(c => ({
       ...c,
       label: `C${c.id + 1}`,
+      premises: flattenPremiseGroups(c.premiseGroups),
       meta: clMetaMap.get(c.id) || {
         claimId: c.id,
         statement: "",

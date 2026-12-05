@@ -99,11 +99,11 @@ test("epistemic ceiling: derived Python script over inferred premise caps at inf
   // C0: certified observed
   l = assertClaim(l, "observed", { tag: "present", id: 0 }, true, false, []);
   // C1: marked inference resting on C0 -> inferred
-  l = assertClaim(l, "marked", { tag: "absent" }, false, false, [0]);
+  l = assertClaim(l, "marked", { tag: "absent" }, false, false, [[0]]);
   // C2: compute-backed derived claim resting on C1 (inferred!) -> MUST cap at inferred
-  l = assertClaim(l, "derived", { tag: "present", id: 1 }, true, false, [1]);
+  l = assertClaim(l, "derived", { tag: "present", id: 1 }, true, false, [[1]]);
   // C3: premise-only derived claim (no compute tool) resting on C0 -> capped at inferred
-  l = assertClaim(l, "derived", { tag: "absent" }, false, false, [0]);
+  l = assertClaim(l, "derived", { tag: "absent" }, false, false, [[0]]);
 
   assert.equal(l.claims[0].status, "certified");
   assert.equal(l.claims[1].status, "inferred");
@@ -119,7 +119,7 @@ test("Rule 5 cascade across derivedFrom evidence chains and claim premises + imp
 
   l = assertClaim(l, "observed", { tag: "present", id: 0 }, true, false, []); // C0
   l = assertClaim(l, "derived", { tag: "present", id: 2 }, true, false, []); // C1 (no claim premise, only E2 -> E1 -> E0!)
-  l = assertClaim(l, "marked", { tag: "absent" }, false, false, [1]); // C2 depends on C1
+  l = assertClaim(l, "marked", { tag: "absent" }, false, false, [[1]]); // C2 depends on C1
 
   assert.equal(l.claims[0].status, "certified");
   assert.equal(l.claims[1].status, "certified");
@@ -163,7 +163,7 @@ test("bounded repair via supersedeClaim preserves audit history and flags stale 
   assert.equal(s1.hasFailures, false);
 
   // C2 depends on C1 (certified -> inferred)
-  l = assertClaim(l, "marked", { tag: "absent" }, false, false, [1]);
+  l = assertClaim(l, "marked", { tag: "absent" }, false, false, [[1]]);
   assert.equal(l.claims[2].status, "inferred");
 
   // Later turn supersedes C1 with C3 -> C2 (still citing outdated C1!) MUST flip to premise_failed
@@ -186,8 +186,8 @@ test("negative controls: empty/error evidence, self-reference, out-of-order prem
   assert.equal(l.claims[1].status, "rejected");
 
   // Self-reference (C2 citing 2) and forward ref (C3 citing 99) rejected
-  l = assertClaim(l, "observed", { tag: "present", id: 2 }, true, false, [2]); // C2
-  l = assertClaim(l, "observed", { tag: "present", id: 2 }, true, false, [99]); // C3
+  l = assertClaim(l, "observed", { tag: "present", id: 2 }, true, false, [[2]]); // C2
+  l = assertClaim(l, "observed", { tag: "present", id: 2 }, true, false, [[99]]); // C3
   assert.equal(l.claims[2].status, "rejected");
   assert.equal(l.claims[3].status, "rejected");
 
@@ -214,4 +214,52 @@ test("negative controls: empty/error evidence, self-reference, out-of-order prem
   l = retractClaim(l, 4);
   assert.equal(l.claims[4].status, "retracted");
   assert.equal(l.claims[5].status, "premise_failed");
+});
+
+test("disjunctive premiseGroups (DNF): survival under partial retraction, minimal-cut collapse, ceiling, and empty-group rejection", () => {
+  let l = emptyLedger();
+  l = recordEvidence(l, "compute", "valid", []); // E0 (biochem)
+  l = recordEvidence(l, "compute", "valid", []); // E1 (cellular)
+  l = recordEvidence(l, "compute", "valid", []); // E2 (hERG)
+  l = recordEvidence(l, "compute", "valid", []); // E3 (derived summary)
+
+  l = assertClaim(l, "derived", { tag: "present", id: 0 }, true, false, []); // C0 (certified)
+  l = assertClaim(l, "derived", { tag: "present", id: 1 }, true, false, []); // C1 (certified)
+  l = assertClaim(l, "derived", { tag: "present", id: 2 }, true, false, []); // C2 (certified)
+
+  // C3: C0 ∨ C1 (disjunctive Sum) -> [[0], [1]]
+  l = assertClaim(l, "marked", { tag: "absent" }, false, false, [[0], [1]]);
+  // C4: (C0 ∨ C1) ∧ C2 in DNF -> [[0, 2], [1, 2]]
+  l = assertClaim(l, "derived", { tag: "present", id: 3 }, true, false, [[0, 2], [1, 2]]);
+  // C5: certified primary path [0] OR inferred backup [3] -> [[0], [3]] (stays certified while C0 holds!)
+  l = assertClaim(l, "derived", { tag: "present", id: 3 }, true, false, [[0], [3]]);
+  // C6: bogus empty fallback group [[0], []] -> MUST be rejected
+  l = assertClaim(l, "marked", { tag: "absent" }, false, false, [[0], []]);
+
+  assert.equal(l.claims[3].status, "inferred");
+  assert.equal(l.claims[4].status, "certified");
+  assert.equal(l.claims[5].status, "certified");
+  assert.equal(l.claims[6].status, "rejected");
+
+  // Retract C0 alone:
+  // - C3 survives via [1]
+  // - C4 survives via [1, 2] (still certified!)
+  // - C5 survives via [3], which is inferred -> gracefully downgrades certified -> inferred!
+  const afterC0 = retractClaim(l, 0);
+  assert.equal(afterC0.claims[3].status, "inferred");
+  assert.equal(afterC0.claims[4].status, "certified");
+  assert.equal(afterC0.claims[5].status, "inferred");
+  assert.deepEqual(previewRetractClaimImpact(l, 0), [5]); // C5 changes certified->inferred; C3 & C4 unaffected!
+
+  // Retract BOTH C0 and C1: now all support groups for C3, C4, and C5 fail!
+  const afterC0AndC1 = retractClaim(afterC0, 1);
+  assert.equal(afterC0AndC1.claims[3].status, "premise_failed");
+  assert.equal(afterC0AndC1.claims[4].status, "premise_failed");
+  assert.equal(afterC0AndC1.claims[5].status, "premise_failed");
+
+  // Retract C2 alone: breaks BOTH [0, 2] and [1, 2] -> C4 fails immediately, C3 unaffected!
+  const afterC2 = retractClaim(l, 2);
+  assert.equal(afterC2.claims[3].status, "inferred");
+  assert.equal(afterC2.claims[4].status, "premise_failed");
+  assert.deepEqual(previewRetractClaimImpact(l, 2), [4]);
 });

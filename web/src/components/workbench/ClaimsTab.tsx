@@ -311,25 +311,73 @@ export default function ClaimsTab() {
 
                   {claim.premises.length > 0 && (
                     <div className="flex items-center gap-1 flex-wrap text-[10px] text-zinc-500">
-                      <span>premises:</span>
-                      {claim.premises.map(pId => {
-                        const p = claimsById.get(pId);
-                        return (
-                          <button
-                            key={pId}
-                            type="button"
-                            onClick={e => {
-                              e.stopPropagation();
-                              focusClaim(pId, false);
-                            }}
-                            className={`font-mono px-1.5 py-0.2 rounded font-semibold ${
-                              p ? STATUS_BADGE[p.status] : "bg-red-100 text-red-700"
-                            }`}
-                          >
-                            {p ? p.label : `C${pId + 1}?`}
-                          </button>
-                        );
-                      })}
+                      <span>{claim.premiseGroups.length > 1 ? "paths:" : "premises:"}</span>
+                      {claim.premiseGroups.length > 1
+                        ? claim.premiseGroups.map((grp, gIdx) => (
+                            <span
+                              key={`cg-${gIdx}`}
+                              className="inline-flex items-center gap-1"
+                            >
+                              {gIdx > 0 && (
+                                <span className="font-mono font-bold text-violet-600 dark:text-violet-400 px-0.5">
+                                  ∨
+                                </span>
+                              )}
+                              <span className="inline-flex items-center gap-0.5">
+                                {grp.length > 1 && (
+                                  <span className="text-zinc-400">(</span>
+                                )}
+                                {grp.map((pId, pIdx) => {
+                                  const p = claimsById.get(pId);
+                                  return (
+                                    <span
+                                      key={`cg-${gIdx}-${pId}`}
+                                      className="inline-flex items-center gap-0.5"
+                                    >
+                                      {pIdx > 0 && (
+                                        <span className="text-zinc-400">∧</span>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={e => {
+                                          e.stopPropagation();
+                                          focusClaim(pId, false);
+                                        }}
+                                        className={`font-mono px-1.5 py-0.2 rounded font-semibold ${
+                                          p
+                                            ? STATUS_BADGE[p.status]
+                                            : "bg-red-100 text-red-700"
+                                        }`}
+                                      >
+                                        {p ? p.label : `C${pId + 1}?`}
+                                      </button>
+                                    </span>
+                                  );
+                                })}
+                                {grp.length > 1 && (
+                                  <span className="text-zinc-400">)</span>
+                                )}
+                              </span>
+                            </span>
+                          ))
+                        : claim.premises.map(pId => {
+                            const p = claimsById.get(pId);
+                            return (
+                              <button
+                                key={pId}
+                                type="button"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  focusClaim(pId, false);
+                                }}
+                                className={`font-mono px-1.5 py-0.2 rounded font-semibold ${
+                                  p ? STATUS_BADGE[p.status] : "bg-red-100 text-red-700"
+                                }`}
+                              >
+                                {p ? p.label : `C${pId + 1}?`}
+                              </button>
+                            );
+                          })}
                     </div>
                   )}
 

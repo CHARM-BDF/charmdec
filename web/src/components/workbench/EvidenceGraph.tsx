@@ -1204,6 +1204,7 @@ export default function EvidenceGraph() {
             if (node.kind === "claim" && node.claim) {
               const c = node.claim;
               const isSimDirect = whatIfSim.simulatedClaimIds.has(c.id);
+              const degraded = whatIfSim.degradedClaimIds.get(c.id);
               return (
                 <button
                   key={node.key}
@@ -1234,11 +1235,13 @@ export default function EvidenceGraph() {
                       ? "border-dashed border-amber-500 ring-2 ring-amber-400/60 bg-amber-50/70 dark:bg-amber-950/40"
                       : isImpacted
                         ? "border-rose-500 ring-2 ring-rose-500/60 bg-rose-50/70 dark:bg-rose-950/40"
-                        : isSelected
-                          ? "border-emerald-500 ring-2 ring-emerald-500/50 shadow-md"
-                          : isHighlighted
-                            ? "border-sky-400/80 ring-1 ring-sky-400/50 shadow"
-                            : "border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 hover:shadow-md"
+                        : degraded
+                          ? "border-dashed border-amber-400 ring-1 ring-amber-400/50 bg-amber-50/40 dark:bg-amber-950/25"
+                          : isSelected
+                            ? "border-emerald-500 ring-2 ring-emerald-500/50 shadow-md"
+                            : isHighlighted
+                              ? "border-sky-400/80 ring-1 ring-sky-400/50 shadow"
+                              : "border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 hover:shadow-md"
                   } ${isDimmed ? "opacity-25" : "opacity-100"}`}
                 >
                   <div className="flex items-center justify-between gap-1.5">
@@ -1278,6 +1281,14 @@ export default function EvidenceGraph() {
                           breaks
                         </span>
                       )}
+                      {!isSimDirect && !isImpacted && degraded && (
+                        <span
+                          title={`Survives via ${degraded.surviving}/${degraded.total} disjunctive support paths`}
+                          className="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-200 border border-amber-300 dark:border-amber-800"
+                        >
+                          {degraded.surviving}/{degraded.total}
+                        </span>
+                      )}
                       {ann && (
                         <span
                           className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[9px] font-semibold ${
@@ -1301,9 +1312,17 @@ export default function EvidenceGraph() {
                     <span className="truncate">
                       {c.evidenceId.tag === "present" ? `E${c.evidenceId.id + 1}` : ""}
                       {c.premises.length > 0
-                        ? `${c.evidenceId.tag === "present" ? " · " : ""}${c.premises
-                            .map(p => `C${p + 1}`)
-                            .join(", ")}`
+                        ? `${c.evidenceId.tag === "present" ? " · " : ""}${
+                            c.premiseGroups.length > 1
+                              ? c.premiseGroups
+                                  .map(g =>
+                                    g.length > 1
+                                      ? `(${g.map(p => `C${p + 1}`).join("∧")})`
+                                      : g.map(p => `C${p + 1}`).join("")
+                                  )
+                                  .join(" ∨ ")
+                              : c.premises.map(p => `C${p + 1}`).join(", ")
+                          }`
                         : ""}
                     </span>
                     {c.meta.sourceIds && c.meta.sourceIds.length > 0 && (

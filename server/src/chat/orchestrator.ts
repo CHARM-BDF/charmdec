@@ -68,7 +68,13 @@ const BUILTIN_TOOLS: ToolDefinition[] = [
                 type: "array",
                 items: { type: "string" },
                 description:
-                  "Prior claim labels (e.g. ['C1', 'C2']) or batch localIds. Required for 'marked' claims.",
+                  "Prior claim labels (e.g. ['C1', 'C2']) or batch localIds (conjunctive: all required). Required for 'marked' claims unless premiseGroups is given.",
+              },
+              premiseGroups: {
+                type: "array",
+                items: { type: "array", items: { type: "string" } },
+                description:
+                  "Optional disjunctive normal form (DNF) support groups: [['C1'], ['C2']] means C1 ∨ C2; [['C1', 'C3'], ['C2', 'C3']] means (C1 ∨ C2) ∧ C3.",
               },
               reasoning: { type: "string" },
               sourceIds: {
@@ -154,6 +160,7 @@ interface RawSubmittedClaim {
   evidenceId?: string | number;
   anchor?: AnchorSpec;
   premises?: Array<string | number>;
+  premiseGroups?: Array<Array<string | number>>;
   reasoning?: string;
   sourceIds?: string[];
   supersedes?: string | number;
@@ -174,7 +181,11 @@ function topoOrderBatch(items: RawSubmittedClaim[]): RawSubmittedClaim[] {
   const adj: number[][] = Array.from({ length: items.length }, () => []);
 
   items.forEach((item, idx) => {
-    for (const p of item.premises || []) {
+    const allRefs: Array<string | number> = [
+      ...(item.premises || []),
+      ...((item.premiseGroups || []).flat()),
+    ];
+    for (const p of allRefs) {
       if (typeof p === "string" && localIndex.has(p)) {
         const depIdx = localIndex.get(p)!;
         if (depIdx !== idx) {
@@ -600,15 +611,20 @@ export class ChatOrchestrator {
         }
       }
 
-      const premises: number[] = [];
-      for (const p of item.premises || []) {
+      const resolvePremiseRef = (p: string | number): number => {
         if (typeof p === "string" && localIdToAssigned.has(p)) {
-          premises.push(localIdToAssigned.get(p)!);
-        } else {
-          const parsed = parseLabelIndex(p, "C");
-          premises.push(parsed !== null ? parsed : -1);
+          return localIdToAssigned.get(p)!;
         }
-      }
+        const parsed = parseLabelIndex(p, "C");
+        return parsed !== null ? parsed : -1;
+      };
+
+      const premises: number[] = (item.premises || []).map(resolvePremiseRef);
+      const premiseGroups: number[][] | undefined = Array.isArray(item.premiseGroups)
+        ? item.premiseGroups.map(grp =>
+            Array.isArray(grp) ? grp.map(resolvePremiseRef) : []
+          )
+        : undefined;
 
       const locatorOk = hasSourceLocator(item.sourceIds, matchedText, item.statement);
       const oldIdx = parseLabelIndex(item.supersedes, "C");
@@ -622,6 +638,7 @@ export class ChatOrchestrator {
               anchorVerified,
               hasLocator: locatorOk,
               premises,
+              ...(premiseGroups !== undefined ? { premiseGroups } : {}),
               statement: item.statement,
               reasoning: item.reasoning,
               anchor: item.anchor,
@@ -635,6 +652,7 @@ export class ChatOrchestrator {
               anchorVerified,
               hasLocator: locatorOk,
               premises,
+              ...(premiseGroups !== undefined ? { premiseGroups } : {}),
               statement: item.statement,
               reasoning: item.reasoning,
               anchor: item.anchor,

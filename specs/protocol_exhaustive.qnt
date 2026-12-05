@@ -55,11 +55,11 @@ module protocol_exhaustive {
     val hasEv = hasEvidenceId(evList, c.evidenceId)
     val tc = if (hasEv) evList[OptId_id(c.evidenceId)].toolClass else "unclassified"
     val isSup = OptId_is_present(c.supersededBy)
-    val ordered = allPremiseRefsInOrder(c.premises, idx, acc.length())
-    val brokenP = if (ordered) hasBrokenPremise(acc, c.premises) else false
-    val inferredP = if (ordered) hasInferredPremise(acc, c.premises) else false
+    val ordered = allPremiseGroupsWellFormed(c.premiseGroups, idx, acc.length())
+    val brokenP = if (ordered and c.premiseGroups.length() > 0) not(hasHealthyPremiseGroup(acc, c.premiseGroups, idx)) else false
+    val inferredP = if (ordered and c.premiseGroups.length() > 0 and not(brokenP)) not(hasCertifiedPremiseGroup(acc, c.premiseGroups, idx)) else false
     val effKind = allowedKinds(c.claimedKind, hasEv, tc).fold(c.effectiveKind, (_a, k) => k)
-    val localSt = allowedLocal(effKind, evList, c.evidenceId, c.anchorVerified, c.premises.length(), c.retracted, isSup)
+    val localSt = allowedLocal(effKind, evList, c.evidenceId, c.anchorVerified, c.premiseGroups.length(), c.retracted, isSup)
       .fold(c.status, (_a, s) => s)
     val finalSt = allowedFinal(localSt, ordered, brokenP, inferredP).fold(localSt, (_a, s) => s)
     { ...c, effectiveKind: effKind, status: finalSt }
@@ -114,17 +114,17 @@ module protocol_exhaustive {
       Set(Absent).union(ledger.evidence.indices().map(i => Present({ id: i })))
     nondet evOpt = evOpts.oneOf()
     nondet anchorOk = Set(true, false).oneOf()
-    val premiseChoices: Set[List[int]] =
-      if (ledger.claims.length() == 0) Set([]) else Set([], [0])
-    nondet premises = premiseChoices.oneOf()
+    val premiseGroupChoices: Set[List[List[int]]] =
+      if (ledger.claims.length() == 0) Set([]) else Set([], [[0]])
+    nondet premiseGroups = premiseGroupChoices.oneOf()
     val newId = ledger.claims.length()
     val hasEv = hasEvidenceId(ledger.evidence, evOpt)
     val tc = if (hasEv) ledger.evidence[OptId_id(evOpt)].toolClass else "unclassified"
     nondet effKind = allowedKinds(kind, hasEv, tc).oneOf()
-    nondet localSt = allowedLocal(effKind, ledger.evidence, evOpt, anchorOk, premises.length(), false, false).oneOf()
-    val ordered = allPremiseRefsInOrder(premises, newId, ledger.claims.length())
-    val brokenP = if (ordered) hasBrokenPremise(ledger.claims, premises) else false
-    val inferredP = if (ordered) hasInferredPremise(ledger.claims, premises) else false
+    nondet localSt = allowedLocal(effKind, ledger.evidence, evOpt, anchorOk, premiseGroups.length(), false, false).oneOf()
+    val ordered = allPremiseGroupsWellFormed(premiseGroups, newId, ledger.claims.length())
+    val brokenP = if (ordered and premiseGroups.length() > 0) not(hasHealthyPremiseGroup(ledger.claims, premiseGroups, newId)) else false
+    val inferredP = if (ordered and premiseGroups.length() > 0 and not(brokenP)) not(hasCertifiedPremiseGroup(ledger.claims, premiseGroups, newId)) else false
     nondet finalSt = allowedFinal(localSt, ordered, brokenP, inferredP).oneOf()
     val c: ClaimRecord = {
       id: newId,
@@ -133,7 +133,7 @@ module protocol_exhaustive {
       evidenceId: evOpt,
       anchorVerified: anchorOk,
       hasLocator: true,
-      premises: premises,
+      premiseGroups: premiseGroups,
       supersedes: Absent,
       supersededBy: Absent,
       retracted: false,
@@ -167,7 +167,7 @@ module protocol_exhaustive {
       evidenceId: evOpt,
       anchorVerified: true,
       hasLocator: true,
-      premises: [],
+      premiseGroups: [],
       supersedes: Present({ id: 0 }),
       supersededBy: Absent,
       retracted: false,
@@ -206,10 +206,11 @@ module protocol_exhaustive {
         (c.effectiveKind == "derived" and c.status == "certified")
           implies (evidenceUsable(ledger.evidence, c.evidenceId) and c.anchorVerified),
         (c.status == "certified" or c.status == "inferred") implies (
-          allPremiseRefsInOrder(c.premises, i, ledger.claims.length()) and
-          not(hasBrokenPremise(ledger.claims, c.premises))
+          allPremiseGroupsWellFormed(c.premiseGroups, i, ledger.claims.length()) and
+          (c.premiseGroups.length() == 0 or hasHealthyPremiseGroup(ledger.claims, c.premiseGroups, i))
         ),
-        (c.status == "certified") implies not(hasInferredPremise(ledger.claims, c.premises)),
+        (c.status == "certified" and c.premiseGroups.length() > 0) implies
+          hasCertifiedPremiseGroup(ledger.claims, c.premiseGroups, i),
       }
     ),
   }

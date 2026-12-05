@@ -52,7 +52,7 @@ export interface ClaimRecord {
   evidenceId: OptId;
   anchorVerified: boolean;
   hasLocator: boolean;
-  premises: number[];
+  premiseGroups: number[][];
   supersedes: OptId;
   supersededBy: OptId;
   retracted: boolean;
@@ -230,6 +230,94 @@ export function hasInferredPremise(
   return (
     claims[premises[0]].status === "inferred" ||
     hasInferredPremise(claims, premises.slice(1))
+  );
+}
+
+//@ pure
+export function isGroupHealthy(
+  claims: ClaimRecord[],
+  grp: number[],
+  selfId: number
+): boolean {
+  //@ ensures \result === forall(j, 0 <= j && j < grp.length ==> (0 <= grp[j] && grp[j] < selfId && grp[j] < claims.length && !isBrokenPremiseStatus(claims[grp[j]].status)))
+  //@ decreases grp.length
+  if (grp.length === 0) return true;
+  const p = grp[0];
+  return (
+    0 <= p &&
+    p < selfId &&
+    p < claims.length &&
+    !isBrokenPremiseStatus(claims[p].status) &&
+    isGroupHealthy(claims, grp.slice(1), selfId)
+  );
+}
+
+//@ pure
+export function isGroupCertified(
+  claims: ClaimRecord[],
+  grp: number[],
+  selfId: number
+): boolean {
+  //@ ensures \result === forall(j, 0 <= j && j < grp.length ==> (0 <= grp[j] && grp[j] < selfId && grp[j] < claims.length && !isBrokenPremiseStatus(claims[grp[j]].status) && claims[grp[j]].status !== "inferred"))
+  //@ decreases grp.length
+  if (grp.length === 0) return true;
+  const p = grp[0];
+  return (
+    0 <= p &&
+    p < selfId &&
+    p < claims.length &&
+    !isBrokenPremiseStatus(claims[p].status) &&
+    claims[p].status !== "inferred" &&
+    isGroupCertified(claims, grp.slice(1), selfId)
+  );
+}
+
+//@ pure
+export function allPremiseGroupsWellFormed(
+  premiseGroups: number[][],
+  selfId: number,
+  claimCount: number
+): boolean {
+  //@ ensures \result === forall(g, 0 <= g && g < premiseGroups.length ==> (premiseGroups[g].length > 0 && forall(j, 0 <= j && j < premiseGroups[g].length ==> (0 <= premiseGroups[g][j] && premiseGroups[g][j] < selfId && premiseGroups[g][j] < claimCount))))
+  //@ decreases premiseGroups.length
+  if (premiseGroups.length === 0) return true;
+  const grp = premiseGroups[0];
+  return (
+    grp.length > 0 &&
+    allPremiseRefsInOrder(grp, selfId, claimCount) &&
+    allPremiseGroupsWellFormed(premiseGroups.slice(1), selfId, claimCount)
+  );
+}
+
+//@ pure
+export function hasHealthyPremiseGroup(
+  claims: ClaimRecord[],
+  premiseGroups: number[][],
+  selfId: number
+): boolean {
+  //@ ensures \result === exists(g, 0 <= g && g < premiseGroups.length && premiseGroups[g].length > 0 && isGroupHealthy(claims, premiseGroups[g], selfId))
+  //@ decreases premiseGroups.length
+  if (premiseGroups.length === 0) return false;
+  const g0 = premiseGroups[0];
+  return (
+    (g0.length > 0 && isGroupHealthy(claims, g0, selfId)) ||
+    hasHealthyPremiseGroup(claims, premiseGroups.slice(1), selfId)
+  );
+}
+
+//@ pure
+export function hasCertifiedPremiseGroup(
+  claims: ClaimRecord[],
+  premiseGroups: number[][],
+  selfId: number
+): boolean {
+  //@ ensures \result === exists(g, 0 <= g && g < premiseGroups.length && premiseGroups[g].length > 0 && isGroupCertified(claims, premiseGroups[g], selfId))
+  //@ decreases premiseGroups.length
+  if (premiseGroups.length === 0) return false;
+  const g0 = premiseGroups[0];
+  return (
+    (g0.length > 0 && isGroupCertified(claims, g0, selfId)) ||
+    hasCertifiedPremiseGroup(claims, premiseGroups.slice(1), selfId)
   );
 }
 
@@ -433,13 +521,14 @@ export function recomputeClaims(
   //@ ensures forall(i, 0 <= i && i < \result.length ==> \result[i].id === i)
   //@ ensures forall(i, 0 <= i && i < \result.length ==> \result[i].claimedKind === claims[i].claimedKind)
   //@ ensures forall(i, 0 <= i && i < \result.length ==> \result[i].evidenceId === claims[i].evidenceId)
-  //@ ensures forall(i, 0 <= i && i < \result.length ==> \result[i].premises === claims[i].premises)
+  //@ ensures forall(i, 0 <= i && i < \result.length ==> \result[i].premiseGroups === claims[i].premiseGroups)
   //@ ensures forall(i, 0 <= i && i < \result.length ==> (\result[i].effectiveKind === "marked" ==> \result[i].status !== "certified"))
   //@ ensures forall(i, 0 <= i && i < \result.length ==> ((\result[i].status === "certified" && \result[i].effectiveKind === "observed") ==> (evidenceUsable(evidence, \result[i].evidenceId) && evidence[\result[i].evidenceId.id].toolClass === "observation" && \result[i].anchorVerified)))
   //@ ensures forall(i, 0 <= i && i < \result.length ==> ((\result[i].status === "certified" && \result[i].effectiveKind === "declared") ==> (evidenceUsable(evidence, \result[i].evidenceId) && evidence[\result[i].evidenceId.id].toolClass !== "compute" && \result[i].anchorVerified)))
   //@ ensures forall(i, 0 <= i && i < \result.length ==> ((\result[i].status === "certified" && \result[i].effectiveKind === "derived") ==> (evidenceUsable(evidence, \result[i].evidenceId) && \result[i].anchorVerified)))
-  //@ ensures forall(i, 0 <= i && i < \result.length ==> ((\result[i].status === "certified" || \result[i].status === "inferred") ==> forall(j, 0 <= j && j < \result[i].premises.length ==> (0 <= \result[i].premises[j] && \result[i].premises[j] < i && !isBrokenPremiseStatus(\result[\result[i].premises[j]].status)))))
-  //@ ensures forall(i, 0 <= i && i < \result.length ==> (\result[i].status === "certified" ==> forall(j, 0 <= j && j < \result[i].premises.length ==> (0 <= \result[i].premises[j] && \result[i].premises[j] < i && \result[\result[i].premises[j]].status !== "inferred"))))
+  //@ ensures forall(i, 0 <= i && i < \result.length ==> ((\result[i].status === "certified" || \result[i].status === "inferred") ==> allPremiseGroupsWellFormed(\result[i].premiseGroups, i, \result.length)))
+  //@ ensures forall(i, 0 <= i && i < \result.length ==> (((\result[i].status === "certified" || \result[i].status === "inferred") && \result[i].premiseGroups.length > 0) ==> hasHealthyPremiseGroup(\result, \result[i].premiseGroups, i)))
+  //@ ensures forall(i, 0 <= i && i < \result.length ==> ((\result[i].status === "certified" && \result[i].premiseGroups.length > 0) ==> hasCertifiedPremiseGroup(\result, \result[i].premiseGroups, i)))
   const out: ClaimRecord[] = [];
   let i = 0;
   while (i < claims.length) {
@@ -448,13 +537,14 @@ export function recomputeClaims(
     //@ invariant forall(k, 0 <= k && k < i ==> out[k].id === k)
     //@ invariant forall(k, 0 <= k && k < i ==> out[k].claimedKind === claims[k].claimedKind)
     //@ invariant forall(k, 0 <= k && k < i ==> out[k].evidenceId === claims[k].evidenceId)
-    //@ invariant forall(k, 0 <= k && k < i ==> out[k].premises === claims[k].premises)
+    //@ invariant forall(k, 0 <= k && k < i ==> out[k].premiseGroups === claims[k].premiseGroups)
     //@ invariant forall(k, 0 <= k && k < i ==> (out[k].effectiveKind === "marked" ==> out[k].status !== "certified"))
     //@ invariant forall(k, 0 <= k && k < i ==> ((out[k].status === "certified" && out[k].effectiveKind === "observed") ==> (evidenceUsable(evidence, out[k].evidenceId) && evidence[out[k].evidenceId.id].toolClass === "observation" && out[k].anchorVerified)))
     //@ invariant forall(k, 0 <= k && k < i ==> ((out[k].status === "certified" && out[k].effectiveKind === "declared") ==> (evidenceUsable(evidence, out[k].evidenceId) && evidence[out[k].evidenceId.id].toolClass !== "compute" && out[k].anchorVerified)))
     //@ invariant forall(k, 0 <= k && k < i ==> ((out[k].status === "certified" && out[k].effectiveKind === "derived") ==> (evidenceUsable(evidence, out[k].evidenceId) && out[k].anchorVerified)))
-    //@ invariant forall(k, 0 <= k && k < i ==> ((out[k].status === "certified" || out[k].status === "inferred") ==> forall(j, 0 <= j && j < out[k].premises.length ==> (0 <= out[k].premises[j] && out[k].premises[j] < k && !isBrokenPremiseStatus(out[out[k].premises[j]].status)))))
-    //@ invariant forall(k, 0 <= k && k < i ==> (out[k].status === "certified" ==> forall(j, 0 <= j && j < out[k].premises.length ==> (0 <= out[k].premises[j] && out[k].premises[j] < k && out[out[k].premises[j]].status !== "inferred"))))
+    //@ invariant forall(k, 0 <= k && k < i ==> ((out[k].status === "certified" || out[k].status === "inferred") ==> allPremiseGroupsWellFormed(out[k].premiseGroups, k, i)))
+    //@ invariant forall(k, 0 <= k && k < i ==> (((out[k].status === "certified" || out[k].status === "inferred") && out[k].premiseGroups.length > 0) ==> hasHealthyPremiseGroup(out, out[k].premiseGroups, k)))
+    //@ invariant forall(k, 0 <= k && k < i ==> ((out[k].status === "certified" && out[k].premiseGroups.length > 0) ==> hasCertifiedPremiseGroup(out, out[k].premiseGroups, k)))
     //@ decreases claims.length - i
     const c = claims[i];
     const hasEv = hasEvidenceId(evidence, c.evidenceId);
@@ -469,13 +559,19 @@ export function recomputeClaims(
       evidence,
       c.evidenceId,
       c.anchorVerified,
-      c.premises.length,
+      c.premiseGroups.length,
       c.retracted,
       isSup
     );
-    const ordered = allPremiseRefsInOrder(c.premises, i, out.length);
-    const brokenP = ordered ? hasBrokenPremise(out, c.premises) : false;
-    const inferredP = ordered ? hasInferredPremise(out, c.premises) : false;
+    const ordered = allPremiseGroupsWellFormed(c.premiseGroups, i, out.length);
+    const brokenP =
+      ordered && c.premiseGroups.length > 0
+        ? !hasHealthyPremiseGroup(out, c.premiseGroups, i)
+        : false;
+    const inferredP =
+      ordered && c.premiseGroups.length > 0 && !brokenP
+        ? !hasCertifiedPremiseGroup(out, c.premiseGroups, i)
+        : false;
     const finalSt = propagateClaimStatus(localSt, ordered, brokenP, inferredP);
 
     out.push({
@@ -485,7 +581,7 @@ export function recomputeClaims(
       evidenceId: c.evidenceId,
       anchorVerified: c.anchorVerified,
       hasLocator: c.hasLocator,
-      premises: c.premises,
+      premiseGroups: c.premiseGroups,
       supersedes: c.supersedes,
       supersededBy: c.supersededBy,
       retracted: c.retracted,
@@ -523,8 +619,9 @@ export function recordEvidence(
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "observed") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.evidence[\result.claims[i].evidenceId.id].toolClass === "observation" && \result.claims[i].anchorVerified)))
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "declared") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.evidence[\result.claims[i].evidenceId.id].toolClass !== "compute" && \result.claims[i].anchorVerified)))
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "derived") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.claims[i].anchorVerified)))
-  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" || \result.claims[i].status === "inferred") ==> forall(j, 0 <= j && j < \result.claims[i].premises.length ==> (0 <= \result.claims[i].premises[j] && \result.claims[i].premises[j] < i && !isBrokenPremiseStatus(\result.claims[\result.claims[i].premises[j]].status)))))
-  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> (\result.claims[i].status === "certified" ==> forall(j, 0 <= j && j < \result.claims[i].premises.length ==> (0 <= \result.claims[i].premises[j] && \result.claims[i].premises[j] < i && \result.claims[\result.claims[i].premises[j]].status !== "inferred"))))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" || \result.claims[i].status === "inferred") ==> allPremiseGroupsWellFormed(\result.claims[i].premiseGroups, i, \result.claims.length)))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> (((\result.claims[i].status === "certified" || \result.claims[i].status === "inferred") && \result.claims[i].premiseGroups.length > 0) ==> hasHealthyPremiseGroup(\result.claims, \result.claims[i].premiseGroups, i)))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].premiseGroups.length > 0) ==> hasCertifiedPremiseGroup(\result.claims, \result.claims[i].premiseGroups, i)))
   const nextEv: EvidenceRecord = {
     id: ledger.evidence.length,
     toolClass,
@@ -550,8 +647,9 @@ export function retractEvidence(ledger: Ledger, evidenceId: number): Ledger {
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "observed") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.evidence[\result.claims[i].evidenceId.id].toolClass === "observation" && \result.claims[i].anchorVerified)))
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "declared") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.evidence[\result.claims[i].evidenceId.id].toolClass !== "compute" && \result.claims[i].anchorVerified)))
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "derived") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.claims[i].anchorVerified)))
-  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" || \result.claims[i].status === "inferred") ==> forall(j, 0 <= j && j < \result.claims[i].premises.length ==> (0 <= \result.claims[i].premises[j] && \result.claims[i].premises[j] < i && !isBrokenPremiseStatus(\result.claims[\result.claims[i].premises[j]].status)))))
-  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> (\result.claims[i].status === "certified" ==> forall(j, 0 <= j && j < \result.claims[i].premises.length ==> (0 <= \result.claims[i].premises[j] && \result.claims[i].premises[j] < i && \result.claims[\result.claims[i].premises[j]].status !== "inferred"))))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" || \result.claims[i].status === "inferred") ==> allPremiseGroupsWellFormed(\result.claims[i].premiseGroups, i, \result.claims.length)))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> (((\result.claims[i].status === "certified" || \result.claims[i].status === "inferred") && \result.claims[i].premiseGroups.length > 0) ==> hasHealthyPremiseGroup(\result.claims, \result.claims[i].premiseGroups, i)))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].premiseGroups.length > 0) ==> hasCertifiedPremiseGroup(\result.claims, \result.claims[i].premiseGroups, i)))
   const rawEvidence: EvidenceRecord[] = [];
   let i = 0;
   while (i < ledger.evidence.length) {
@@ -585,7 +683,7 @@ export function assertClaim(
   evidenceId: OptId,
   anchorVerified: boolean,
   hasLocator: boolean,
-  premises: number[]
+  premiseGroups: number[][]
 ): Ledger {
   //@ requires forall(i, 0 <= i && i < ledger.evidence.length ==> ledger.evidence[i].id === i)
   //@ requires forall(i, 0 <= i && i < ledger.claims.length ==> ledger.claims[i].id === i)
@@ -598,8 +696,9 @@ export function assertClaim(
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "observed") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.evidence[\result.claims[i].evidenceId.id].toolClass === "observation" && \result.claims[i].anchorVerified)))
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "declared") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.evidence[\result.claims[i].evidenceId.id].toolClass !== "compute" && \result.claims[i].anchorVerified)))
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "derived") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.claims[i].anchorVerified)))
-  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" || \result.claims[i].status === "inferred") ==> forall(j, 0 <= j && j < \result.claims[i].premises.length ==> (0 <= \result.claims[i].premises[j] && \result.claims[i].premises[j] < i && !isBrokenPremiseStatus(\result.claims[\result.claims[i].premises[j]].status)))))
-  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> (\result.claims[i].status === "certified" ==> forall(j, 0 <= j && j < \result.claims[i].premises.length ==> (0 <= \result.claims[i].premises[j] && \result.claims[i].premises[j] < i && \result.claims[\result.claims[i].premises[j]].status !== "inferred"))))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" || \result.claims[i].status === "inferred") ==> allPremiseGroupsWellFormed(\result.claims[i].premiseGroups, i, \result.claims.length)))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> (((\result.claims[i].status === "certified" || \result.claims[i].status === "inferred") && \result.claims[i].premiseGroups.length > 0) ==> hasHealthyPremiseGroup(\result.claims, \result.claims[i].premiseGroups, i)))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].premiseGroups.length > 0) ==> hasCertifiedPremiseGroup(\result.claims, \result.claims[i].premiseGroups, i)))
   const nextClaim: ClaimRecord = {
     id: ledger.claims.length,
     claimedKind,
@@ -607,7 +706,7 @@ export function assertClaim(
     evidenceId,
     anchorVerified,
     hasLocator,
-    premises,
+    premiseGroups,
     supersedes: { tag: "absent" },
     supersededBy: { tag: "absent" },
     retracted: false,
@@ -625,7 +724,7 @@ export function supersedeClaim(
   evidenceId: OptId,
   anchorVerified: boolean,
   hasLocator: boolean,
-  premises: number[]
+  premiseGroups: number[][]
 ): Ledger {
   //@ requires forall(i, 0 <= i && i < ledger.evidence.length ==> ledger.evidence[i].id === i)
   //@ requires forall(i, 0 <= i && i < ledger.claims.length ==> ledger.claims[i].id === i)
@@ -638,8 +737,9 @@ export function supersedeClaim(
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "observed") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.evidence[\result.claims[i].evidenceId.id].toolClass === "observation" && \result.claims[i].anchorVerified)))
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "declared") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.evidence[\result.claims[i].evidenceId.id].toolClass !== "compute" && \result.claims[i].anchorVerified)))
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "derived") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.claims[i].anchorVerified)))
-  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" || \result.claims[i].status === "inferred") ==> forall(j, 0 <= j && j < \result.claims[i].premises.length ==> (0 <= \result.claims[i].premises[j] && \result.claims[i].premises[j] < i && !isBrokenPremiseStatus(\result.claims[\result.claims[i].premises[j]].status)))))
-  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> (\result.claims[i].status === "certified" ==> forall(j, 0 <= j && j < \result.claims[i].premises.length ==> (0 <= \result.claims[i].premises[j] && \result.claims[i].premises[j] < i && \result.claims[\result.claims[i].premises[j]].status !== "inferred"))))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" || \result.claims[i].status === "inferred") ==> allPremiseGroupsWellFormed(\result.claims[i].premiseGroups, i, \result.claims.length)))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> (((\result.claims[i].status === "certified" || \result.claims[i].status === "inferred") && \result.claims[i].premiseGroups.length > 0) ==> hasHealthyPremiseGroup(\result.claims, \result.claims[i].premiseGroups, i)))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].premiseGroups.length > 0) ==> hasCertifiedPremiseGroup(\result.claims, \result.claims[i].premiseGroups, i)))
   const newId = ledger.claims.length;
   const validOld = 0 <= oldClaimId && oldClaimId < ledger.claims.length;
   const updatedClaims: ClaimRecord[] = [];
@@ -658,7 +758,7 @@ export function supersedeClaim(
         evidenceId: c.evidenceId,
         anchorVerified: c.anchorVerified,
         hasLocator: c.hasLocator,
-        premises: c.premises,
+        premiseGroups: c.premiseGroups,
         supersedes: c.supersedes,
         supersededBy: { tag: "present", id: newId },
         retracted: c.retracted,
@@ -676,7 +776,7 @@ export function supersedeClaim(
     evidenceId,
     anchorVerified,
     hasLocator,
-    premises,
+    premiseGroups,
     supersedes: validOld ? { tag: "present", id: oldClaimId } : { tag: "absent" },
     supersededBy: { tag: "absent" },
     retracted: false,
@@ -700,8 +800,9 @@ export function retractClaim(ledger: Ledger, claimId: number): Ledger {
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "observed") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.evidence[\result.claims[i].evidenceId.id].toolClass === "observation" && \result.claims[i].anchorVerified)))
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "declared") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.evidence[\result.claims[i].evidenceId.id].toolClass !== "compute" && \result.claims[i].anchorVerified)))
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "derived") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.claims[i].anchorVerified)))
-  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" || \result.claims[i].status === "inferred") ==> forall(j, 0 <= j && j < \result.claims[i].premises.length ==> (0 <= \result.claims[i].premises[j] && \result.claims[i].premises[j] < i && !isBrokenPremiseStatus(\result.claims[\result.claims[i].premises[j]].status)))))
-  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> (\result.claims[i].status === "certified" ==> forall(j, 0 <= j && j < \result.claims[i].premises.length ==> (0 <= \result.claims[i].premises[j] && \result.claims[i].premises[j] < i && \result.claims[\result.claims[i].premises[j]].status !== "inferred"))))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" || \result.claims[i].status === "inferred") ==> allPremiseGroupsWellFormed(\result.claims[i].premiseGroups, i, \result.claims.length)))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> (((\result.claims[i].status === "certified" || \result.claims[i].status === "inferred") && \result.claims[i].premiseGroups.length > 0) ==> hasHealthyPremiseGroup(\result.claims, \result.claims[i].premiseGroups, i)))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].premiseGroups.length > 0) ==> hasCertifiedPremiseGroup(\result.claims, \result.claims[i].premiseGroups, i)))
   const updatedClaims: ClaimRecord[] = [];
   let i = 0;
   while (i < ledger.claims.length) {
@@ -718,7 +819,7 @@ export function retractClaim(ledger: Ledger, claimId: number): Ledger {
         evidenceId: c.evidenceId,
         anchorVerified: c.anchorVerified,
         hasLocator: c.hasLocator,
-        premises: c.premises,
+        premiseGroups: c.premiseGroups,
         supersedes: c.supersedes,
         supersededBy: c.supersededBy,
         retracted: true,

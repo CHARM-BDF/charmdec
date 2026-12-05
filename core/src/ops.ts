@@ -14,6 +14,29 @@ import {
   type ToolClass,
 } from "./ledger.js";
 
+export function normalizePremiseGroups(
+  premises?: number[],
+  premiseGroups?: number[][]
+): number[][] {
+  if (premiseGroups !== undefined) return premiseGroups;
+  if (premises && premises.length > 0) return [premises];
+  return [];
+}
+
+export function flattenPremiseGroups(premiseGroups: number[][]): number[] {
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const grp of premiseGroups) {
+    for (const id of grp) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+  }
+  return out;
+}
+
 export type LedgerOp =
   | {
       tag: "record_evidence";
@@ -31,7 +54,10 @@ export type LedgerOp =
       evidenceId: OptId;
       anchorVerified: boolean;
       hasLocator: boolean;
-      premises: number[];
+      /** Legacy conjunctive shorthand (equivalent to `premiseGroups: [premises]`). */
+      premises?: number[];
+      /** Disjunctive normal form (DNF) premise support groups: `[[a, b], [c]]` = `(a ∧ b) ∨ c`. */
+      premiseGroups?: number[][];
     }
   | {
       tag: "supersede_claim";
@@ -40,7 +66,10 @@ export type LedgerOp =
       evidenceId: OptId;
       anchorVerified: boolean;
       hasLocator: boolean;
-      premises: number[];
+      /** Legacy conjunctive shorthand (equivalent to `premiseGroups: [premises]`). */
+      premises?: number[];
+      /** Disjunctive normal form (DNF) premise support groups: `[[a, b], [c]]` = `(a ∧ b) ∨ c`. */
+      premiseGroups?: number[][];
     }
   | {
       tag: "retract_claim";
@@ -60,7 +89,7 @@ export function apply(ledger: Ledger, op: LedgerOp): Ledger {
         op.evidenceId,
         op.anchorVerified,
         op.hasLocator,
-        op.premises
+        normalizePremiseGroups(op.premises, op.premiseGroups)
       );
     case "supersede_claim":
       return supersedeClaim(
@@ -70,7 +99,7 @@ export function apply(ledger: Ledger, op: LedgerOp): Ledger {
         op.evidenceId,
         op.anchorVerified,
         op.hasLocator,
-        op.premises
+        normalizePremiseGroups(op.premises, op.premiseGroups)
       );
     case "retract_claim":
       return retractClaim(ledger, op.claimId);

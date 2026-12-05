@@ -72,10 +72,15 @@ export default function WorkbenchPane() {
     [snapshot?.promotions]
   );
 
-  const { brokenClaimItems, cascadedEvidence, invalidatedLayers } = useMemo(() => {
+  const { brokenClaimItems, degradedClaimItems, cascadedEvidence, invalidatedLayers } = useMemo(() => {
     if (!snapshot || !whatIfSim?.isActive) {
       return {
         brokenClaimItems: [] as ImpactClaimEntry[],
+        degradedClaimItems: [] as Array<{
+          claim: NonNullable<typeof snapshot>["claims"][number];
+          surviving: number;
+          total: number;
+        }>,
         cascadedEvidence: [] as typeof snapshot extends null
           ? never[]
           : NonNullable<typeof snapshot>["evidence"],
@@ -125,7 +130,14 @@ export default function WorkbenchPane() {
         }
     );
 
-    return { brokenClaimItems, cascadedEvidence, invalidatedLayers };
+    const degradedClaimItems = Array.from(whatIfSim.degradedClaimIds.entries())
+      .sort(([a], [b]) => a - b)
+      .flatMap(([id, info]) => {
+        const claim = claimsById.get(id);
+        return claim ? [{ claim, surviving: info.surviving, total: info.total }] : [];
+      });
+
+    return { brokenClaimItems, degradedClaimItems, cascadedEvidence, invalidatedLayers };
   }, [snapshot, whatIfSim, eigeniusLayers]);
 
   useEffect(() => {
@@ -363,6 +375,7 @@ export default function WorkbenchPane() {
       {whatIfSim?.isActive && (() => {
         const hasImpactDetails =
           brokenClaimItems.length > 0 ||
+          degradedClaimItems.length > 0 ||
           cascadedEvidence.length > 0 ||
           invalidatedLayers.length > 0;
         return (
@@ -446,29 +459,55 @@ export default function WorkbenchPane() {
                       {whatIfSim.invalidatedLayerIds.size !== 1 ? "s" : ""}
                     </>
                   )}
+                  {degradedClaimItems.length > 0 && (
+                    <>
+                      {" · "}
+                      <strong className="font-semibold text-amber-800 dark:text-amber-300">
+                        {degradedClaimItems.length}
+                      </strong>{" "}
+                      survived via backup path
+                    </>
+                  )}
                 </span>
 
                 {/* Compact clickable pills when breakdown is collapsed */}
-                {!whatIfExpanded && brokenClaimItems.length > 0 && (
-                  <div className="flex items-center gap-1 flex-wrap">
-                    {brokenClaimItems.map(({ claim }) => (
-                      <button
-                        key={`bc-chip-${claim.id}`}
-                        type="button"
-                        onMouseEnter={() => setImpactHighlight([claim.id])}
-                        onMouseLeave={() => setImpactHighlight([])}
-                        onClick={() => {
-                          setImpactHighlight([]);
-                          focusClaim(claim.id, false);
-                        }}
-                        title={`${claim.label}: ${claim.meta.statement} (click to open in inspector)`}
-                        className="px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold bg-rose-100 text-rose-800 dark:bg-rose-950/80 dark:text-rose-300 hover:bg-rose-200 dark:hover:bg-rose-900/80 transition-colors"
-                      >
-                        {claim.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
+                {!whatIfExpanded &&
+                  (brokenClaimItems.length > 0 || degradedClaimItems.length > 0) && (
+                    <div className="flex items-center gap-1 flex-wrap">
+                      {brokenClaimItems.map(({ claim }) => (
+                        <button
+                          key={`bc-chip-${claim.id}`}
+                          type="button"
+                          onMouseEnter={() => setImpactHighlight([claim.id])}
+                          onMouseLeave={() => setImpactHighlight([])}
+                          onClick={() => {
+                            setImpactHighlight([]);
+                            focusClaim(claim.id, false);
+                          }}
+                          title={`${claim.label}: ${claim.meta.statement} (click to open in inspector)`}
+                          className="px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold bg-rose-100 text-rose-800 dark:bg-rose-950/80 dark:text-rose-300 hover:bg-rose-200 dark:hover:bg-rose-900/80 transition-colors"
+                        >
+                          {claim.label}
+                        </button>
+                      ))}
+                      {degradedClaimItems.map(({ claim, surviving, total }) => (
+                        <button
+                          key={`dc-chip-${claim.id}`}
+                          type="button"
+                          onMouseEnter={() => setImpactHighlight([claim.id])}
+                          onMouseLeave={() => setImpactHighlight([])}
+                          onClick={() => {
+                            setImpactHighlight([]);
+                            focusClaim(claim.id, false);
+                          }}
+                          title={`${claim.label} survives via ${surviving}/${total} support paths: ${claim.meta.statement}`}
+                          className="px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold bg-amber-100 text-amber-900 dark:bg-amber-950/80 dark:text-amber-200 hover:bg-amber-200 dark:hover:bg-amber-900/80 transition-colors"
+                        >
+                          {claim.label} ({surviving}/{total})
+                        </button>
+                      ))}
+                    </div>
+                  )}
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
@@ -505,6 +544,33 @@ export default function WorkbenchPane() {
               <div className="mt-1.5 pt-1.5 border-t border-amber-200/70 dark:border-amber-900/60 space-y-1.5">
                 {brokenClaimItems.length > 0 && (
                   <WhatIfImpactList items={brokenClaimItems} maxHeightClass="max-h-36" />
+                )}
+
+                {degradedClaimItems.length > 0 && (
+                  <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
+                    <span className="text-amber-800/80 dark:text-amber-300/80 font-medium">
+                      Survived via backup path (∨):
+                    </span>
+                    {degradedClaimItems.map(({ claim, surviving, total }) => (
+                      <button
+                        key={`dci-${claim.id}`}
+                        type="button"
+                        onMouseEnter={() => setImpactHighlight([claim.id])}
+                        onMouseLeave={() => setImpactHighlight([])}
+                        onClick={() => {
+                          setImpactHighlight([]);
+                          focusClaim(claim.id, false);
+                        }}
+                        title={`${claim.label} survives via ${surviving}/${total} disjunctive support paths: ${claim.meta.statement}`}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/80 dark:bg-zinc-900/80 border border-amber-300 dark:border-amber-800 font-mono text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/60"
+                      >
+                        <span className="font-bold">{claim.label}</span>
+                        <span className="text-amber-700 dark:text-amber-300">
+                          {surviving}/{total} paths
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 )}
 
                 {cascadedEvidence.length > 0 && (

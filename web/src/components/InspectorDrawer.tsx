@@ -43,6 +43,7 @@ import {
 } from "../lib/eigenius-ui.ts";
 import {
   buildBestPromoByClaimId,
+  combinatorExprFromPremiseGroups,
   describeCombinator,
   describeEpistemicRule,
   extractProofParts,
@@ -359,22 +360,32 @@ export default function InspectorDrawer() {
       });
 
     // Preserve the exact nested combinator structure from Eigenius when available;
-    // otherwise fall back to CharmDec's conjunctive premise list.
+    // otherwise construct the DNF combinator tree directly from CharmDec's premiseGroups.
+    const ledgerPremiseExpr = combinatorExprFromPremiseGroups(claim.premiseGroups);
     const premiseExpr: CombinatorExpr | null =
       proofExpr && (proofExpr.kind !== "claim" || proofExpr.claimId !== claim.id)
         ? proofExpr
-        : premiseClaims.length === 1
-          ? { kind: "claim", claimId: premiseClaims[0].id }
-          : premiseClaims.length > 1
-            ? {
-                kind: "and",
-                sourceKind: "and",
-                children: premiseClaims.map(p => ({
-                  kind: "claim",
-                  claimId: p.id,
-                })),
-              }
-            : null;
+        : ledgerPremiseExpr ??
+          (premiseClaims.length === 1
+            ? { kind: "claim", claimId: premiseClaims[0].id }
+            : premiseClaims.length > 1
+              ? {
+                  kind: "and",
+                  sourceKind: "and",
+                  children: premiseClaims.map(p => ({
+                    kind: "claim",
+                    claimId: p.id,
+                  })),
+                }
+              : null);
+
+    const effectiveCombinator =
+      combinator ??
+      (premiseExpr?.kind === "or"
+        ? "or"
+        : premiseExpr?.kind === "and"
+          ? "and"
+          : null);
 
     const ev =
       claim.evidenceId.tag === "present"
@@ -390,16 +401,19 @@ export default function InspectorDrawer() {
 
     const ruleLabel =
       rules[0]?.label ||
-      (combinator === "sum"
+      (effectiveCombinator === "sum"
         ? "Sum (∨)"
-        : combinator === "or"
-          ? "or (∨)"
+        : effectiveCombinator === "or"
+          ? claim.premiseGroups.length > 1
+            ? `∨ (${claim.premiseGroups.length} paths)`
+            : "or (∨)"
           : premiseClaims.length > 0
             ? claim.effectiveKind === "marked"
               ? "synthesis"
               : claim.effectiveKind
             : claim.effectiveKind);
-    const combinatorInfo = describeCombinator(combinator, operatorLabel);
+    const combinatorInfo = describeCombinator(effectiveCombinator, operatorLabel);
+    const degradedSupport = activeWhatIfSim?.degradedClaimIds.get(claim.id);
     const epistemicNote = describeEpistemicRule(
       claim,
       premiseClaims,
@@ -459,7 +473,7 @@ export default function InspectorDrawer() {
             <span className="font-mono text-sm font-bold truncate">
               Inference → {claim.label}
             </span>
-            {verified ? (
+              {verified ? (
               <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 shrink-0">
                 <Check size={10} strokeWidth={2.5} />
                 Holds
@@ -469,6 +483,14 @@ export default function InspectorDrawer() {
                 className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded shrink-0 ${KIND_BADGE[claim.effectiveKind]}`}
               >
                 {claim.effectiveKind}
+              </span>
+            )}
+            {degradedSupport && !failed && (
+              <span
+                title={`What-If: ${degradedSupport.surviving} of ${degradedSupport.total} disjunctive support paths remain intact`}
+                className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 shrink-0"
+              >
+                survives ({degradedSupport.surviving}/{degradedSupport.total})
               </span>
             )}
           </div>
@@ -953,25 +975,69 @@ export default function InspectorDrawer() {
                 Graph Connections
               </div>
               {claim.premises.length > 0 && (
-                <div className="space-y-1">
-                  <div className="text-[10px] text-zinc-500">Depends on premises:</div>
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    {claim.premises.map(pid => {
-                      const p = claimsById.get(pid);
-                      return (
-                        <button
-                          key={pid}
-                          type="button"
-                          onClick={() => focusClaim(pid, false)}
-                          className={`px-2 py-0.5 rounded font-mono text-[11px] font-semibold hover:brightness-95 ${
-                            p ? STATUS_BADGE[p.status] : "bg-red-100 text-red-700"
-                          }`}
-                        >
-                          {p ? p.label : `C${pid + 1}`}
-                        </button>
-                      );
-                    })}
+                <div className="space-y-1.5">
+                  <div className="text-[10px] text-zinc-500">
+                    {claim.premiseGroups.length > 1
+                      ? `Supported by any of ${claim.premiseGroups.length} premise groups (∨):`
+                      : "Depends on premises:"}
                   </div>
+                  {claim.premiseGroups.length > 1 ? (
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {claim.premiseGroups.map((grp, gIdx) => (
+                        <div key={`pg-${gIdx}`} className="inline-flex items-center gap-1.5">
+                          {gIdx > 0 && (
+                            <span className="px-1 py-0.2 rounded font-mono text-[10px] font-bold bg-violet-100 text-violet-700 dark:bg-violet-950/70 dark:text-violet-300">
+                              ∨
+                            </span>
+                          )}
+                          <div className="inline-flex items-center gap-1 rounded-md border border-zinc-200 dark:border-zinc-800 bg-zinc-50/80 dark:bg-zinc-900/60 px-1.5 py-0.5">
+                            {grp.map((pid, pIdx) => {
+                              const p = claimsById.get(pid);
+                              return (
+                                <span
+                                  key={`pg-${gIdx}-${pid}`}
+                                  className="inline-flex items-center gap-1"
+                                >
+                                  {pIdx > 0 && (
+                                    <span className="font-mono text-[9px] text-zinc-400">
+                                      ∧
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => focusClaim(pid, false)}
+                                    className={`px-1.5 py-0.2 rounded font-mono text-[11px] font-semibold hover:brightness-95 ${
+                                      p ? STATUS_BADGE[p.status] : "bg-red-100 text-red-700"
+                                    }`}
+                                  >
+                                    {p ? p.label : `C${pid + 1}`}
+                                  </button>
+                                </span>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {claim.premises.map(pid => {
+                        const p = claimsById.get(pid);
+                        return (
+                          <button
+                            key={pid}
+                            type="button"
+                            onClick={() => focusClaim(pid, false)}
+                            className={`px-2 py-0.5 rounded font-mono text-[11px] font-semibold hover:brightness-95 ${
+                              p ? STATUS_BADGE[p.status] : "bg-red-100 text-red-700"
+                            }`}
+                          >
+                            {p ? p.label : `C${pid + 1}`}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
               {dependents.length > 0 && (

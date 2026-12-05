@@ -12,7 +12,7 @@ datatype ClaimKind = observed | declared | derived | marked
 
 datatype ClaimStatus = certified | inferred | unverified | premise_failed | rejected | superseded | retracted
 
-datatype ClaimRecord = ClaimRecord(id: int, claimedKind: ClaimKind, effectiveKind: ClaimKind, evidenceId: OptId, anchorVerified: bool, hasLocator: bool, premises: seq<int>, supersedes: OptId, supersededBy: OptId, retracted: bool, status: ClaimStatus)
+datatype ClaimRecord = ClaimRecord(id: int, claimedKind: ClaimKind, effectiveKind: ClaimKind, evidenceId: OptId, anchorVerified: bool, hasLocator: bool, premiseGroups: seq<seq<int>>, supersedes: OptId, supersededBy: OptId, retracted: bool, status: ClaimStatus)
 
 datatype Ledger = Ledger(evidence: seq<EvidenceRecord>, claims: seq<ClaimRecord>)
 
@@ -189,6 +189,135 @@ function hasInferredPremise(claims: seq<ClaimRecord>, premises: seq<int>): bool
 lemma hasInferredPremise_ensures(claims: seq<ClaimRecord>, premises: seq<int>)
   requires forall i: int :: ((0 <= i) ==> (i < |premises|) ==> ((0 <= premises[i]) && (premises[i] < |claims|)))
   ensures (hasInferredPremise(claims, premises) == exists i: int :: (((0 <= i) && (i < |premises|)) && claims[premises[i]].status.inferred?))
+{
+}
+
+function isGroupHealthy(claims: seq<ClaimRecord>, grp: seq<int>, selfId: int): bool
+  decreases |grp|
+{
+  ((|grp| == 0) || (var p := grp[0]; (((((0 <= p) && (p < selfId)) && (p < |claims|)) && !(isBrokenPremiseStatus(claims[p].status))) && isGroupHealthy(claims, grp[1..], selfId))))
+}
+
+lemma isGroupHealthy_ensures(claims: seq<ClaimRecord>, grp: seq<int>, selfId: int)
+  ensures (isGroupHealthy(claims, grp, selfId) == forall j: int :: ((0 <= j) ==> (j < |grp|) ==> ((((0 <= grp[j]) && (grp[j] < selfId)) && (grp[j] < |claims|)) && !(isBrokenPremiseStatus(claims[grp[j]].status)))))
+{
+}
+
+function isGroupCertified(claims: seq<ClaimRecord>, grp: seq<int>, selfId: int): bool
+  decreases |grp|
+{
+  ((|grp| == 0) || (var p := grp[0]; ((((((0 <= p) && (p < selfId)) && (p < |claims|)) && !(isBrokenPremiseStatus(claims[p].status))) && (!claims[p].status.inferred?)) && isGroupCertified(claims, grp[1..], selfId))))
+}
+
+lemma isGroupCertified_ensures(claims: seq<ClaimRecord>, grp: seq<int>, selfId: int)
+  ensures (isGroupCertified(claims, grp, selfId) == forall j: int :: ((0 <= j) ==> (j < |grp|) ==> (((((0 <= grp[j]) && (grp[j] < selfId)) && (grp[j] < |claims|)) && !(isBrokenPremiseStatus(claims[grp[j]].status))) && (!claims[grp[j]].status.inferred?))))
+{
+}
+
+function allPremiseGroupsWellFormed(premiseGroups: seq<seq<int>>, selfId: int, claimCount: int): bool
+  decreases |premiseGroups|
+{
+  ((|premiseGroups| == 0) || (var grp := premiseGroups[0]; (((|grp| > 0) && allPremiseRefsInOrder(grp, selfId, claimCount)) && allPremiseGroupsWellFormed(premiseGroups[1..], selfId, claimCount))))
+}
+
+lemma allPremiseGroupsWellFormed_ensures(premiseGroups: seq<seq<int>>, selfId: int, claimCount: int)
+  ensures (allPremiseGroupsWellFormed(premiseGroups, selfId, claimCount) == forall g: int :: ((0 <= g) ==> (g < |premiseGroups|) ==> ((|premiseGroups[g]| > 0) && forall j: int :: ((0 <= j) ==> (j < |premiseGroups[g]|) ==> (((0 <= premiseGroups[g][j]) && (premiseGroups[g][j] < selfId)) && (premiseGroups[g][j] < claimCount))))))
+  decreases |premiseGroups|
+{
+  if |premiseGroups| > 0 {
+    allPremiseRefsInOrder_ensures(premiseGroups[0], selfId, claimCount);
+    allPremiseGroupsWellFormed_ensures(premiseGroups[1..], selfId, claimCount);
+  }
+}
+
+lemma premiseGroupsWellFormed_mono(premiseGroups: seq<seq<int>>, selfId: int, c1: int, c2: int)
+  requires c1 <= c2
+  requires allPremiseGroupsWellFormed(premiseGroups, selfId, c1)
+  ensures allPremiseGroupsWellFormed(premiseGroups, selfId, c2)
+{
+  allPremiseGroupsWellFormed_ensures(premiseGroups, selfId, c1);
+  allPremiseGroupsWellFormed_ensures(premiseGroups, selfId, c2);
+}
+
+lemma isGroupHealthy_append(claims: seq<ClaimRecord>, extra: ClaimRecord, grp: seq<int>, selfId: int)
+  requires selfId <= |claims|
+  requires isGroupHealthy(claims, grp, selfId)
+  ensures isGroupHealthy(claims + [extra], grp, selfId)
+  decreases |grp|
+{
+  if |grp| > 0 {
+    isGroupHealthy_append(claims, extra, grp[1..], selfId);
+  }
+}
+
+lemma hasHealthyPremiseGroup_append(claims: seq<ClaimRecord>, extra: ClaimRecord, premiseGroups: seq<seq<int>>, selfId: int)
+  requires selfId <= |claims|
+  requires hasHealthyPremiseGroup(claims, premiseGroups, selfId)
+  ensures hasHealthyPremiseGroup(claims + [extra], premiseGroups, selfId)
+  decreases |premiseGroups|
+{
+  if |premiseGroups| > 0 {
+    if |premiseGroups[0]| > 0 && isGroupHealthy(claims, premiseGroups[0], selfId) {
+      isGroupHealthy_append(claims, extra, premiseGroups[0], selfId);
+    } else {
+      hasHealthyPremiseGroup_append(claims, extra, premiseGroups[1..], selfId);
+    }
+  }
+}
+
+lemma isGroupCertified_append(claims: seq<ClaimRecord>, extra: ClaimRecord, grp: seq<int>, selfId: int)
+  requires selfId <= |claims|
+  requires isGroupCertified(claims, grp, selfId)
+  ensures isGroupCertified(claims + [extra], grp, selfId)
+  decreases |grp|
+{
+  if |grp| > 0 {
+    isGroupCertified_append(claims, extra, grp[1..], selfId);
+  }
+}
+
+lemma hasCertifiedPremiseGroup_append(claims: seq<ClaimRecord>, extra: ClaimRecord, premiseGroups: seq<seq<int>>, selfId: int)
+  requires selfId <= |claims|
+  requires hasCertifiedPremiseGroup(claims, premiseGroups, selfId)
+  ensures hasCertifiedPremiseGroup(claims + [extra], premiseGroups, selfId)
+  decreases |premiseGroups|
+{
+  if |premiseGroups| > 0 {
+    if |premiseGroups[0]| > 0 && isGroupCertified(claims, premiseGroups[0], selfId) {
+      isGroupCertified_append(claims, extra, premiseGroups[0], selfId);
+    } else {
+      hasCertifiedPremiseGroup_append(claims, extra, premiseGroups[1..], selfId);
+    }
+  }
+}
+
+function hasHealthyPremiseGroup(claims: seq<ClaimRecord>, premiseGroups: seq<seq<int>>, selfId: int): bool
+  decreases |premiseGroups|
+{
+  if (|premiseGroups| == 0) then
+    false
+  else
+    var g0 := premiseGroups[0];
+    (((|g0| > 0) && isGroupHealthy(claims, g0, selfId)) || hasHealthyPremiseGroup(claims, premiseGroups[1..], selfId))
+}
+
+lemma hasHealthyPremiseGroup_ensures(claims: seq<ClaimRecord>, premiseGroups: seq<seq<int>>, selfId: int)
+  ensures (hasHealthyPremiseGroup(claims, premiseGroups, selfId) == exists g: int :: ((((0 <= g) && (g < |premiseGroups|)) && (|premiseGroups[g]| > 0)) && isGroupHealthy(claims, premiseGroups[g], selfId)))
+{
+}
+
+function hasCertifiedPremiseGroup(claims: seq<ClaimRecord>, premiseGroups: seq<seq<int>>, selfId: int): bool
+  decreases |premiseGroups|
+{
+  if (|premiseGroups| == 0) then
+    false
+  else
+    var g0 := premiseGroups[0];
+    (((|g0| > 0) && isGroupCertified(claims, g0, selfId)) || hasCertifiedPremiseGroup(claims, premiseGroups[1..], selfId))
+}
+
+lemma hasCertifiedPremiseGroup_ensures(claims: seq<ClaimRecord>, premiseGroups: seq<seq<int>>, selfId: int)
+  ensures (hasCertifiedPremiseGroup(claims, premiseGroups, selfId) == exists g: int :: ((((0 <= g) && (g < |premiseGroups|)) && (|premiseGroups[g]| > 0)) && isGroupCertified(claims, premiseGroups[g], selfId)))
 {
 }
 
@@ -412,13 +541,14 @@ method recomputeClaims(evidence: seq<EvidenceRecord>, claims: seq<ClaimRecord>) 
   ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> (res[i].id == i))
   ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> (res[i].claimedKind == claims[i].claimedKind))
   ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> (res[i].evidenceId == claims[i].evidenceId))
-  ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> (res[i].premises == claims[i].premises))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> (res[i].premiseGroups == claims[i].premiseGroups))
   ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> res[i].effectiveKind.marked? ==> (!res[i].status.certified?))
   ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> res[i].status.certified? ==> res[i].effectiveKind.observed? ==> ((evidenceUsable(evidence, res[i].evidenceId) && evidence[res[i].evidenceId.id].toolClass.observation?) && res[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> res[i].status.certified? ==> res[i].effectiveKind.declared? ==> ((evidenceUsable(evidence, res[i].evidenceId) && (!evidence[res[i].evidenceId.id].toolClass.compute?)) && res[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> res[i].status.certified? ==> res[i].effectiveKind.derived? ==> (evidenceUsable(evidence, res[i].evidenceId) && res[i].anchorVerified))
-  ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> (res[i].status.certified? || res[i].status.inferred?) ==> forall j: int :: ((0 <= j) ==> (j < |res[i].premises|) ==> (((0 <= res[i].premises[j]) && (res[i].premises[j] < i)) && !(isBrokenPremiseStatus(res[res[i].premises[j]].status)))))
-  ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> res[i].status.certified? ==> forall j: int :: ((0 <= j) ==> (j < |res[i].premises|) ==> (((0 <= res[i].premises[j]) && (res[i].premises[j] < i)) && (!res[res[i].premises[j]].status.inferred?))))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> (res[i].status.certified? || res[i].status.inferred?) ==> allPremiseGroupsWellFormed(res[i].premiseGroups, i, |res|))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> (res[i].status.certified? || res[i].status.inferred?) ==> (|res[i].premiseGroups| > 0) ==> hasHealthyPremiseGroup(res, res[i].premiseGroups, i))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> res[i].status.certified? ==> (|res[i].premiseGroups| > 0) ==> hasCertifiedPremiseGroup(res, res[i].premiseGroups, i))
 {
   var out: seq<ClaimRecord> := [];
   var i := 0;
@@ -429,13 +559,14 @@ method recomputeClaims(evidence: seq<EvidenceRecord>, claims: seq<ClaimRecord>) 
     invariant forall k: int :: ((0 <= k) ==> (k < i) ==> (out[k].id == k))
     invariant forall k: int :: ((0 <= k) ==> (k < i) ==> (out[k].claimedKind == claims[k].claimedKind))
     invariant forall k: int :: ((0 <= k) ==> (k < i) ==> (out[k].evidenceId == claims[k].evidenceId))
-    invariant forall k: int :: ((0 <= k) ==> (k < i) ==> (out[k].premises == claims[k].premises))
+    invariant forall k: int :: ((0 <= k) ==> (k < i) ==> (out[k].premiseGroups == claims[k].premiseGroups))
     invariant forall k: int :: ((0 <= k) ==> (k < i) ==> out[k].effectiveKind.marked? ==> (!out[k].status.certified?))
     invariant forall k: int :: ((0 <= k) ==> (k < i) ==> out[k].status.certified? ==> out[k].effectiveKind.observed? ==> ((evidenceUsable(evidence, out[k].evidenceId) && evidence[out[k].evidenceId.id].toolClass.observation?) && out[k].anchorVerified))
     invariant forall k: int :: ((0 <= k) ==> (k < i) ==> out[k].status.certified? ==> out[k].effectiveKind.declared? ==> ((evidenceUsable(evidence, out[k].evidenceId) && (!evidence[out[k].evidenceId.id].toolClass.compute?)) && out[k].anchorVerified))
     invariant forall k: int :: ((0 <= k) ==> (k < i) ==> out[k].status.certified? ==> out[k].effectiveKind.derived? ==> (evidenceUsable(evidence, out[k].evidenceId) && out[k].anchorVerified))
-    invariant forall k: int :: ((0 <= k) ==> (k < i) ==> (out[k].status.certified? || out[k].status.inferred?) ==> forall j: int :: ((0 <= j) ==> (j < |out[k].premises|) ==> (((0 <= out[k].premises[j]) && (out[k].premises[j] < k)) && !(isBrokenPremiseStatus(out[out[k].premises[j]].status)))))
-    invariant forall k: int :: ((0 <= k) ==> (k < i) ==> out[k].status.certified? ==> forall j: int :: ((0 <= j) ==> (j < |out[k].premises|) ==> (((0 <= out[k].premises[j]) && (out[k].premises[j] < k)) && (!out[out[k].premises[j]].status.inferred?))))
+    invariant forall k: int :: ((0 <= k) ==> (k < i) ==> (out[k].status.certified? || out[k].status.inferred?) ==> allPremiseGroupsWellFormed(out[k].premiseGroups, k, i))
+    invariant forall k: int :: ((0 <= k) ==> (k < i) ==> (out[k].status.certified? || out[k].status.inferred?) ==> (|out[k].premiseGroups| > 0) ==> hasHealthyPremiseGroup(out, out[k].premiseGroups, k))
+    invariant forall k: int :: ((0 <= k) ==> (k < i) ==> out[k].status.certified? ==> (|out[k].premiseGroups| > 0) ==> hasCertifiedPremiseGroup(out, out[k].premiseGroups, k))
     decreases (|claims| - i)
   {
     var c := claims[i];
@@ -445,32 +576,54 @@ method recomputeClaims(evidence: seq<EvidenceRecord>, claims: seq<ClaimRecord>) 
     var i_t3 := resolveEffectiveKind(c.claimedKind, hasEv, tc);
     var effKind := i_t3;
     var isSup := c.supersededBy.present?;
-    var i_t4 := computeLocalStatus(effKind, evidence, c.evidenceId, c.anchorVerified, |c.premises|, c.retracted, isSup);
+    var i_t4 := computeLocalStatus(effKind, evidence, c.evidenceId, c.anchorVerified, |c.premiseGroups|, c.retracted, isSup);
     var localSt := i_t4;
-    var i_t5 := allPremiseRefsInOrder(c.premises, i, |out|);
-    allPremiseRefsInOrder_ensures(c.premises, i, |out|);
+    var i_t5 := allPremiseGroupsWellFormed(c.premiseGroups, i, |out|);
     var ordered := i_t5;
     var i_branch1: bool := *;
-    if ordered {
-      var i_t6 := hasBrokenPremise(out, c.premises);
-      hasBrokenPremise_ensures(out, c.premises);
-      i_branch1 := i_t6;
+    if (ordered && (|c.premiseGroups| > 0)) {
+      var i_t6 := hasHealthyPremiseGroup(out, c.premiseGroups, i);
+      i_branch1 := !(i_t6);
     } else {
       i_branch1 := false;
     }
     var brokenP := i_branch1;
     var i_branch2: bool := *;
-    if ordered {
-      var i_t7 := hasInferredPremise(out, c.premises);
-      hasInferredPremise_ensures(out, c.premises);
-      i_branch2 := i_t7;
+    if ((ordered && (|c.premiseGroups| > 0)) && !(brokenP)) {
+      var i_t7 := hasCertifiedPremiseGroup(out, c.premiseGroups, i);
+      i_branch2 := !(i_t7);
     } else {
       i_branch2 := false;
     }
     var inferredP := i_branch2;
     var i_t8 := propagateClaimStatus(localSt, ordered, brokenP, inferredP);
     var finalSt := i_t8;
-    out := (out + [ClaimRecord(c.id, c.claimedKind, effKind, c.evidenceId, c.anchorVerified, c.hasLocator, c.premises, c.supersedes, c.supersededBy, c.retracted, finalSt)]);
+    var nextRec := ClaimRecord(c.id, c.claimedKind, effKind, c.evidenceId, c.anchorVerified, c.hasLocator, c.premiseGroups, c.supersedes, c.supersededBy, c.retracted, finalSt);
+    forall k: int | 0 <= k < i
+      ensures (out[k].status.certified? || out[k].status.inferred?) ==> allPremiseGroupsWellFormed(out[k].premiseGroups, k, i + 1)
+      ensures (out[k].status.certified? || out[k].status.inferred?) && |out[k].premiseGroups| > 0 ==> hasHealthyPremiseGroup(out + [nextRec], out[k].premiseGroups, k)
+      ensures out[k].status.certified? && |out[k].premiseGroups| > 0 ==> hasCertifiedPremiseGroup(out + [nextRec], out[k].premiseGroups, k)
+    {
+      if out[k].status.certified? || out[k].status.inferred? {
+        premiseGroupsWellFormed_mono(out[k].premiseGroups, k, i, i + 1);
+        if |out[k].premiseGroups| > 0 {
+          hasHealthyPremiseGroup_append(out, nextRec, out[k].premiseGroups, k);
+        }
+      }
+      if out[k].status.certified? && |out[k].premiseGroups| > 0 {
+        hasCertifiedPremiseGroup_append(out, nextRec, out[k].premiseGroups, k);
+      }
+    }
+    if finalSt.certified? || finalSt.inferred? {
+      premiseGroupsWellFormed_mono(c.premiseGroups, i, i, i + 1);
+      if |c.premiseGroups| > 0 {
+        hasHealthyPremiseGroup_append(out, nextRec, c.premiseGroups, i);
+      }
+    }
+    if finalSt.certified? && |c.premiseGroups| > 0 {
+      hasCertifiedPremiseGroup_append(out, nextRec, c.premiseGroups, i);
+    }
+    out := (out + [ClaimRecord(c.id, c.claimedKind, effKind, c.evidenceId, c.anchorVerified, c.hasLocator, c.premiseGroups, c.supersedes, c.supersededBy, c.retracted, finalSt)]);
     i := (i + 1);
   }
   return out;
@@ -488,8 +641,9 @@ method recordEvidence(ledger: Ledger, toolClass: ToolClass, status: EvidenceStat
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.observed? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.evidence[res.claims[i].evidenceId.id].toolClass.observation?) && res.claims[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.declared? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && (!res.evidence[res.claims[i].evidenceId.id].toolClass.compute?)) && res.claims[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.derived? ==> (evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.claims[i].anchorVerified))
-  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> forall j: int :: ((0 <= j) ==> (j < |res.claims[i].premises|) ==> (((0 <= res.claims[i].premises[j]) && (res.claims[i].premises[j] < i)) && !(isBrokenPremiseStatus(res.claims[res.claims[i].premises[j]].status)))))
-  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> forall j: int :: ((0 <= j) ==> (j < |res.claims[i].premises|) ==> (((0 <= res.claims[i].premises[j]) && (res.claims[i].premises[j] < i)) && (!res.claims[res.claims[i].premises[j]].status.inferred?))))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> allPremiseGroupsWellFormed(res.claims[i].premiseGroups, i, |res.claims|))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> (|res.claims[i].premiseGroups| > 0) ==> hasHealthyPremiseGroup(res.claims, res.claims[i].premiseGroups, i))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> (|res.claims[i].premiseGroups| > 0) ==> hasCertifiedPremiseGroup(res.claims, res.claims[i].premiseGroups, i))
 {
   var nextEv := EvidenceRecord(|ledger.evidence|, toolClass, status, derivedFrom, OptId.absent);
   var i_t9 := recomputeEvidence((ledger.evidence + [nextEv]));
@@ -512,8 +666,9 @@ method retractEvidence(ledger: Ledger, evidenceId: int) returns (res: Ledger)
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.observed? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.evidence[res.claims[i].evidenceId.id].toolClass.observation?) && res.claims[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.declared? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && (!res.evidence[res.claims[i].evidenceId.id].toolClass.compute?)) && res.claims[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.derived? ==> (evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.claims[i].anchorVerified))
-  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> forall j: int :: ((0 <= j) ==> (j < |res.claims[i].premises|) ==> (((0 <= res.claims[i].premises[j]) && (res.claims[i].premises[j] < i)) && !(isBrokenPremiseStatus(res.claims[res.claims[i].premises[j]].status)))))
-  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> forall j: int :: ((0 <= j) ==> (j < |res.claims[i].premises|) ==> (((0 <= res.claims[i].premises[j]) && (res.claims[i].premises[j] < i)) && (!res.claims[res.claims[i].premises[j]].status.inferred?))))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> allPremiseGroupsWellFormed(res.claims[i].premiseGroups, i, |res.claims|))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> (|res.claims[i].premiseGroups| > 0) ==> hasHealthyPremiseGroup(res.claims, res.claims[i].premiseGroups, i))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> (|res.claims[i].premiseGroups| > 0) ==> hasCertifiedPremiseGroup(res.claims, res.claims[i].premiseGroups, i))
 {
   var rawEvidence: seq<EvidenceRecord> := [];
   var i := 0;
@@ -540,7 +695,7 @@ method retractEvidence(ledger: Ledger, evidenceId: int) returns (res: Ledger)
   return Ledger(evidence, claims);
 }
 
-method assertClaim(ledger: Ledger, claimedKind: ClaimKind, evidenceId: OptId, anchorVerified: bool, hasLocator: bool, premises: seq<int>) returns (res: Ledger)
+method assertClaim(ledger: Ledger, claimedKind: ClaimKind, evidenceId: OptId, anchorVerified: bool, hasLocator: bool, premiseGroups: seq<seq<int>>) returns (res: Ledger)
   requires forall i: int :: ((0 <= i) ==> (i < |ledger.evidence|) ==> (ledger.evidence[i].id == i))
   requires forall i: int :: ((0 <= i) ==> (i < |ledger.claims|) ==> (ledger.claims[i].id == i))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.evidence|) ==> (res.evidence[i].id == i))
@@ -552,10 +707,11 @@ method assertClaim(ledger: Ledger, claimedKind: ClaimKind, evidenceId: OptId, an
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.observed? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.evidence[res.claims[i].evidenceId.id].toolClass.observation?) && res.claims[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.declared? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && (!res.evidence[res.claims[i].evidenceId.id].toolClass.compute?)) && res.claims[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.derived? ==> (evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.claims[i].anchorVerified))
-  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> forall j: int :: ((0 <= j) ==> (j < |res.claims[i].premises|) ==> (((0 <= res.claims[i].premises[j]) && (res.claims[i].premises[j] < i)) && !(isBrokenPremiseStatus(res.claims[res.claims[i].premises[j]].status)))))
-  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> forall j: int :: ((0 <= j) ==> (j < |res.claims[i].premises|) ==> (((0 <= res.claims[i].premises[j]) && (res.claims[i].premises[j] < i)) && (!res.claims[res.claims[i].premises[j]].status.inferred?))))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> allPremiseGroupsWellFormed(res.claims[i].premiseGroups, i, |res.claims|))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> (|res.claims[i].premiseGroups| > 0) ==> hasHealthyPremiseGroup(res.claims, res.claims[i].premiseGroups, i))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> (|res.claims[i].premiseGroups| > 0) ==> hasCertifiedPremiseGroup(res.claims, res.claims[i].premiseGroups, i))
 {
-  var nextClaim := ClaimRecord(|ledger.claims|, claimedKind, claimedKind, evidenceId, anchorVerified, hasLocator, premises, OptId.absent, OptId.absent, false, ClaimStatus.rejected);
+  var nextClaim := ClaimRecord(|ledger.claims|, claimedKind, claimedKind, evidenceId, anchorVerified, hasLocator, premiseGroups, OptId.absent, OptId.absent, false, ClaimStatus.rejected);
   var i_t13 := recomputeEvidence(ledger.evidence);
   var evidence := i_t13;
   var i_t14 := recomputeClaims(evidence, (ledger.claims + [nextClaim]));
@@ -563,7 +719,7 @@ method assertClaim(ledger: Ledger, claimedKind: ClaimKind, evidenceId: OptId, an
   return Ledger(evidence, claims);
 }
 
-method supersedeClaim(ledger: Ledger, oldClaimId: int, claimedKind: ClaimKind, evidenceId: OptId, anchorVerified: bool, hasLocator: bool, premises: seq<int>) returns (res: Ledger)
+method supersedeClaim(ledger: Ledger, oldClaimId: int, claimedKind: ClaimKind, evidenceId: OptId, anchorVerified: bool, hasLocator: bool, premiseGroups: seq<seq<int>>) returns (res: Ledger)
   requires forall i: int :: ((0 <= i) ==> (i < |ledger.evidence|) ==> (ledger.evidence[i].id == i))
   requires forall i: int :: ((0 <= i) ==> (i < |ledger.claims|) ==> (ledger.claims[i].id == i))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.evidence|) ==> (res.evidence[i].id == i))
@@ -575,8 +731,9 @@ method supersedeClaim(ledger: Ledger, oldClaimId: int, claimedKind: ClaimKind, e
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.observed? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.evidence[res.claims[i].evidenceId.id].toolClass.observation?) && res.claims[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.declared? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && (!res.evidence[res.claims[i].evidenceId.id].toolClass.compute?)) && res.claims[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.derived? ==> (evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.claims[i].anchorVerified))
-  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> forall j: int :: ((0 <= j) ==> (j < |res.claims[i].premises|) ==> (((0 <= res.claims[i].premises[j]) && (res.claims[i].premises[j] < i)) && !(isBrokenPremiseStatus(res.claims[res.claims[i].premises[j]].status)))))
-  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> forall j: int :: ((0 <= j) ==> (j < |res.claims[i].premises|) ==> (((0 <= res.claims[i].premises[j]) && (res.claims[i].premises[j] < i)) && (!res.claims[res.claims[i].premises[j]].status.inferred?))))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> allPremiseGroupsWellFormed(res.claims[i].premiseGroups, i, |res.claims|))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> (|res.claims[i].premiseGroups| > 0) ==> hasHealthyPremiseGroup(res.claims, res.claims[i].premiseGroups, i))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> (|res.claims[i].premiseGroups| > 0) ==> hasCertifiedPremiseGroup(res.claims, res.claims[i].premiseGroups, i))
 {
   var newId := |ledger.claims|;
   var validOld := ((0 <= oldClaimId) && (oldClaimId < |ledger.claims|));
@@ -591,13 +748,13 @@ method supersedeClaim(ledger: Ledger, oldClaimId: int, claimedKind: ClaimKind, e
   {
     var c := ledger.claims[i];
     if ((validOld && (i == oldClaimId)) && c.supersededBy.absent?) {
-      updatedClaims := (updatedClaims + [ClaimRecord(c.id, c.claimedKind, c.effectiveKind, c.evidenceId, c.anchorVerified, c.hasLocator, c.premises, c.supersedes, present(newId), c.retracted, ClaimStatus.superseded)]);
+      updatedClaims := (updatedClaims + [ClaimRecord(c.id, c.claimedKind, c.effectiveKind, c.evidenceId, c.anchorVerified, c.hasLocator, c.premiseGroups, c.supersedes, present(newId), c.retracted, ClaimStatus.superseded)]);
     } else {
       updatedClaims := (updatedClaims + [c]);
     }
     i := (i + 1);
   }
-  var replacement := ClaimRecord(newId, claimedKind, claimedKind, evidenceId, anchorVerified, hasLocator, premises, (if validOld then present(oldClaimId) else OptId.absent), OptId.absent, false, ClaimStatus.rejected);
+  var replacement := ClaimRecord(newId, claimedKind, claimedKind, evidenceId, anchorVerified, hasLocator, premiseGroups, (if validOld then present(oldClaimId) else OptId.absent), OptId.absent, false, ClaimStatus.rejected);
   updatedClaims := (updatedClaims + [replacement]);
   var i_t15 := recomputeEvidence(ledger.evidence);
   var evidence := i_t15;
@@ -618,8 +775,9 @@ method retractClaim(ledger: Ledger, claimId: int) returns (res: Ledger)
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.observed? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.evidence[res.claims[i].evidenceId.id].toolClass.observation?) && res.claims[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.declared? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && (!res.evidence[res.claims[i].evidenceId.id].toolClass.compute?)) && res.claims[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.derived? ==> (evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.claims[i].anchorVerified))
-  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> forall j: int :: ((0 <= j) ==> (j < |res.claims[i].premises|) ==> (((0 <= res.claims[i].premises[j]) && (res.claims[i].premises[j] < i)) && !(isBrokenPremiseStatus(res.claims[res.claims[i].premises[j]].status)))))
-  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> forall j: int :: ((0 <= j) ==> (j < |res.claims[i].premises|) ==> (((0 <= res.claims[i].premises[j]) && (res.claims[i].premises[j] < i)) && (!res.claims[res.claims[i].premises[j]].status.inferred?))))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> allPremiseGroupsWellFormed(res.claims[i].premiseGroups, i, |res.claims|))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> (|res.claims[i].premiseGroups| > 0) ==> hasHealthyPremiseGroup(res.claims, res.claims[i].premiseGroups, i))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> (|res.claims[i].premiseGroups| > 0) ==> hasCertifiedPremiseGroup(res.claims, res.claims[i].premiseGroups, i))
 {
   var updatedClaims: seq<ClaimRecord> := [];
   var i := 0;
@@ -632,7 +790,7 @@ method retractClaim(ledger: Ledger, claimId: int) returns (res: Ledger)
   {
     var c := ledger.claims[i];
     if (i == claimId) {
-      updatedClaims := (updatedClaims + [ClaimRecord(c.id, c.claimedKind, c.effectiveKind, c.evidenceId, c.anchorVerified, c.hasLocator, c.premises, c.supersedes, c.supersededBy, true, ClaimStatus.retracted)]);
+      updatedClaims := (updatedClaims + [ClaimRecord(c.id, c.claimedKind, c.effectiveKind, c.evidenceId, c.anchorVerified, c.hasLocator, c.premiseGroups, c.supersedes, c.supersededBy, true, ClaimStatus.retracted)]);
     } else {
       updatedClaims := (updatedClaims + [c]);
     }
