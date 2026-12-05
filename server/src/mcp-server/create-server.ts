@@ -16,6 +16,7 @@ import {
   executeEpistemicScript,
   isEmptyToolOutput,
 } from "../runner/quickjs-runner.js";
+import { serializeScriptParamDefault } from "../runner/param-utils.js";
 import {
   previewRetractEvidenceImpact,
   summarizeLedger,
@@ -701,7 +702,7 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
               params: Object.keys(params).map(k => ({
                 name: k,
                 description: k,
-                defaultValue: String(params[k]),
+                defaultValue: serializeScriptParamDefault(params[k]),
               })),
               sourceTs,
             });

@@ -22,6 +22,17 @@ import type {
   ScriptRunRecord,
   TableViewSpec,
 } from "../../types.ts";
+import {
+  canonicalParamValue,
+  formatCompactValue,
+  formatInlineItem,
+  formatParamForInput,
+  isCorruptedObjectDefault,
+  parseParamInputValue,
+  resolveParamDefaultValue,
+  serializeParamDefault,
+  summarizeObject,
+} from "../../lib/script-params.ts";
 
 const STARTER_SCRIPT = `export async function run(ctx: any, params: { drug: string; gene: string }) {
   // 1. OBSERVE + DECLARE in parallel across connected MCP servers
@@ -143,11 +154,7 @@ function formatSummaryPairs(
     if (v === null || v === undefined) continue;
     if (Array.isArray(v)) {
       if (v.length === 0) continue;
-      const preview =
-        v.length <= 3
-          ? v.map(String).join(", ")
-          : `${v.slice(0, 2).map(String).join(", ")} +${v.length - 2}`;
-      pairs.push([k, preview]);
+      pairs.push([k, formatCompactValue(v, 3)]);
     } else if (typeof v === "object") {
       continue;
     } else {
@@ -206,10 +213,13 @@ function formatCellValue(v: unknown): string | number | boolean | null {
   if (typeof v === "string") return v;
   if (Array.isArray(v)) {
     if (v.length === 0) return "—";
-    if (v.length <= 3) return v.map(String).join(", ");
-    return `${v.slice(0, 2).map(String).join(", ")} (+${v.length - 2})`;
+    if (v.length <= 3) return v.map(formatInlineItem).join(", ");
+    return `${v.slice(0, 2).map(formatInlineItem).join(", ")} (+${v.length - 2})`;
   }
-  return JSON.stringify(v);
+  if (typeof v === "object") {
+    return summarizeObject(v as Record<string, unknown>);
+  }
+  return String(v);
 }
 
 /**
@@ -228,7 +238,7 @@ function buildSweepTableView(
   const seenParamKeys = new Set<string>();
   for (const r of successful) {
     const entries = Object.entries(r.params || {})
-      .map(([k, v]) => [k, String(v).trim().toLowerCase()] as const)
+      .map(([k, v]) => [k, canonicalParamValue(v)] as const)
       .sort(([a], [b]) => a.localeCompare(b));
     const key = JSON.stringify(entries);
     if (seenParamKeys.has(key)) continue;
@@ -261,7 +271,9 @@ function buildSweepTableView(
   // Only include fixed params that actually vary across rows (or include the first param always)
   const activeParamCols = paramNames.filter((name, idx) => {
     if (idx === 0) return true;
-    const vals = new Set(orderedRuns.map(r => String(r.params?.[name] ?? "")));
+    const vals = new Set(
+      orderedRuns.map(r => canonicalParamValue(r.params?.[name] ?? ""))
+    );
     return vals.size > 1;
   });
 
@@ -269,7 +281,9 @@ function buildSweepTableView(
     .filter(name => !activeParamCols.includes(name))
     .map(name => {
       const val = orderedRuns[0]?.params?.[name];
-      return val !== undefined && val !== "" ? `${name}=${String(val)}` : null;
+      return val !== undefined && val !== ""
+        ? `${name}=${formatCompactValue(val)}`
+        : null;
     })
     .filter(Boolean)
     .join(" · ");
@@ -331,26 +345,40 @@ function ProtocolCard({
   onRun: (
     scriptId: string,
     sourceTs: string,
-    params: Record<string, string>
+    params: Record<string, unknown>
   ) => Promise<{ ok: boolean; error?: string; run?: ScriptRunRecord }>;
   onPublishSweepTable: (
     script: ScriptRecord,
     runs: ScriptRunRecord[]
   ) => Promise<number>;
   onOpenNotebook: () => void;
-  onForkToScratchpad: (script: ScriptRecord) => void;
+  onForkToScratchpad: (script: ScriptRecord, runs: ScriptRunRecord[]) => void;
   focusEvidence: (id: number, span?: null) => void;
   focusClaim: (id: number, jumpToEvidence?: boolean) => void;
 }) {
+  const paramMeta = useMemo(() => {
+    const map = new Map<string, { text: string; isStructured: boolean }>();
+    for (const p of script.params) {
+      const resolved = resolveParamDefaultValue(p, runs);
+      map.set(p.name, formatParamForInput(resolved));
+    }
+    return map;
+  }, [script.params, runs]);
+
   const [values, setValues] = useState<Record<string, string>>(() => {
     const init: Record<string, string> = {};
-    for (const p of script.params) init[p.name] = p.defaultValue ?? "";
+    for (const p of script.params) {
+      init[p.name] = paramMeta.get(p.name)?.text ?? "";
+    }
     return init;
   });
   const [showCode, setShowCode] = useState(false);
   const [sweepMode, setSweepMode] = useState(false);
   const [sweepParam, setSweepParam] = useState<string>(
-    script.params[0]?.name ?? ""
+    () =>
+      script.params.find(p => !paramMeta.get(p.name)?.isStructured)?.name ??
+      script.params[0]?.name ??
+      ""
   );
   const [sweepText, setSweepText] = useState("");
   const [autoPublish, setAutoPublish] = useState(true);
@@ -372,26 +400,82 @@ function ProtocolCard({
     setValues(prev => {
       const next: Record<string, string> = {};
       for (const p of script.params) {
-        next[p.name] = prev[p.name] ?? p.defaultValue ?? "";
+        const existing = prev[p.name];
+        const fallback = paramMeta.get(p.name)?.text ?? "";
+        next[p.name] =
+          existing === undefined ||
+          (existing === "" && fallback !== "") ||
+          isCorruptedObjectDefault(existing)
+            ? fallback
+            : existing;
       }
       return next;
     });
     if (script.params.length > 0 && !script.params.some(p => p.name === sweepParam)) {
-      setSweepParam(script.params[0].name);
+      setSweepParam(
+        script.params.find(p => !paramMeta.get(p.name)?.isStructured)?.name ??
+          script.params[0].name
+      );
     }
-  }, [script.id, script.params, sweepParam]);
+  }, [script.id, script.params, paramMeta, sweepParam]);
 
-  const sweepItems = useMemo(() => parseSweepItems(sweepText), [sweepText]);
+  const isSweepParamStructured = Boolean(paramMeta.get(sweepParam)?.isStructured);
+
+  const sweepItems = useMemo(() => {
+    if (!isSweepParamStructured) return parseSweepItems(sweepText);
+    const trimmed = sweepText.trim();
+    if (!trimmed) return [];
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return parsed.map(el => JSON.stringify(el));
+      }
+      if (parsed !== null && typeof parsed === "object") {
+        return [JSON.stringify(parsed)];
+      }
+    } catch {
+      // Fall back to one JSON value per non-empty line
+    }
+    return trimmed
+      .split(/\n+/)
+      .map(line => line.trim())
+      .filter(Boolean);
+  }, [sweepText, isSweepParamStructured]);
   const successfulRuns = useMemo(
     () => runs.filter(r => r.status === "success"),
     [runs]
   );
 
+  const buildTypedParams = (
+    override?: { name: string; value: unknown }
+  ): { ok: true; params: Record<string, unknown> } | { ok: false; error: string } => {
+    const parsedParams: Record<string, unknown> = {};
+    for (const p of script.params) {
+      if (override && p.name === override.name) {
+        parsedParams[p.name] = override.value;
+        continue;
+      }
+      const res = parseParamInputValue(
+        p.name,
+        values[p.name] ?? "",
+        Boolean(paramMeta.get(p.name)?.isStructured)
+      );
+      if (!res.ok) return res;
+      parsedParams[p.name] = res.value;
+    }
+    return { ok: true, params: parsedParams };
+  };
+
   const handleSingleRun = async (e: React.FormEvent) => {
     e.preventDefault();
+    const parsed = buildTypedParams();
+    if (!parsed.ok) {
+      setFeedback({ ok: false, message: parsed.error });
+      return;
+    }
     setRunningSelf(true);
     setFeedback(null);
-    const res = await onRun(script.id, script.sourceTs, values);
+    const res = await onRun(script.id, script.sourceTs, parsed.params);
     setRunningSelf(false);
     if (!res.ok) {
       setFeedback({ ok: false, message: res.error || "Run failed" });
@@ -405,8 +489,36 @@ function ProtocolCard({
     if (!sweepParam || sweepItems.length === 0) {
       setFeedback({
         ok: false,
-        message: `Enter one or more comma-separated values for "${sweepParam}".`,
+        message: isSweepParamStructured
+          ? `Enter a JSON array or one JSON value per line for "${sweepParam}".`
+          : `Enter one or more comma-separated values for "${sweepParam}".`,
       });
+      return;
+    }
+
+    const parsedSweepValues: Array<{ label: string; value: unknown }> = [];
+    for (const rawItem of sweepItems) {
+      if (isSweepParamStructured) {
+        const res = parseParamInputValue(sweepParam, rawItem, true);
+        if (!res.ok) {
+          setFeedback({ ok: false, message: res.error });
+          return;
+        }
+        parsedSweepValues.push({
+          label: formatCompactValue(res.value),
+          value: res.value,
+        });
+      } else {
+        parsedSweepValues.push({ label: rawItem, value: rawItem });
+      }
+    }
+
+    const baseCheck = buildTypedParams({
+      name: sweepParam,
+      value: parsedSweepValues[0].value,
+    });
+    if (!baseCheck.ok) {
+      setFeedback({ ok: false, message: baseCheck.error });
       return;
     }
 
@@ -418,12 +530,20 @@ function ProtocolCard({
     let failCount = 0;
     const collectedNewRuns: ScriptRunRecord[] = [];
 
-    for (let i = 0; i < sweepItems.length; i++) {
+    for (let i = 0; i < parsedSweepValues.length; i++) {
       if (cancelSweepRef.current) break;
-      const item = sweepItems[i];
-      setSweepProgress({ index: i + 1, total: sweepItems.length, current: item });
-      const runParams = { ...values, [sweepParam]: item };
-      const res = await onRun(script.id, script.sourceTs, runParams);
+      const item = parsedSweepValues[i];
+      setSweepProgress({
+        index: i + 1,
+        total: parsedSweepValues.length,
+        current: item.label,
+      });
+      const built = buildTypedParams({ name: sweepParam, value: item.value });
+      if (!built.ok) {
+        failCount++;
+        continue;
+      }
+      const res = await onRun(script.id, script.sourceTs, built.params);
       if (res.ok && res.run) {
         okCount++;
         collectedNewRuns.push(res.run);
@@ -568,22 +688,55 @@ function ProtocolCard({
         {/* Single-run parameter form */}
         {!sweepMode && script.params.length > 0 && (
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            {script.params.map(p => (
-              <label key={p.name} className="block space-y-1">
-                <span className="block text-[10px] font-medium uppercase tracking-wider text-zinc-400">
-                  {p.name}
-                </span>
-                <input
-                  type="text"
-                  value={values[p.name] ?? ""}
-                  onChange={e =>
-                    setValues(prev => ({ ...prev, [p.name]: e.target.value }))
-                  }
-                  placeholder={p.defaultValue || p.description || p.name}
-                  className="w-full rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
-                />
-              </label>
-            ))}
+            {script.params.map(p => {
+              const isStructured = Boolean(paramMeta.get(p.name)?.isStructured);
+              const safePlaceholder = isCorruptedObjectDefault(p.defaultValue)
+                ? p.description || p.name
+                : p.defaultValue || p.description || p.name;
+              return (
+                <label
+                  key={p.name}
+                  className={`block space-y-1 ${isStructured ? "sm:col-span-3" : ""}`}
+                >
+                  <span className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-zinc-400">
+                    <span>{p.name}</span>
+                    {isStructured && (
+                      <span className="px-1 py-0.2 rounded bg-zinc-100 dark:bg-zinc-800 text-[9px] font-mono normal-case text-zinc-500 dark:text-zinc-400">
+                        JSON
+                      </span>
+                    )}
+                  </span>
+                  {isStructured ? (
+                    <textarea
+                      value={values[p.name] ?? ""}
+                      onChange={e =>
+                        setValues(prev => ({
+                          ...prev,
+                          [p.name]: e.target.value,
+                        }))
+                      }
+                      rows={4}
+                      spellCheck={false}
+                      placeholder={p.description || p.name}
+                      className="w-full rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
+                    />
+                  ) : (
+                    <input
+                      type="text"
+                      value={values[p.name] ?? ""}
+                      onChange={e =>
+                        setValues(prev => ({
+                          ...prev,
+                          [p.name]: e.target.value,
+                        }))
+                      }
+                      placeholder={safePlaceholder}
+                      className="w-full rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
+                    />
+                  )}
+                </label>
+              );
+            })}
           </div>
         )}
 
@@ -625,20 +778,38 @@ function ProtocolCard({
                 value={sweepText}
                 onChange={e => setSweepText(e.target.value)}
                 disabled={runningSelf}
-                rows={2}
-                placeholder={`Type or paste comma- or newline-separated ${sweepParam} values…`}
-                className="w-full rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
+                rows={isSweepParamStructured ? 3 : 2}
+                spellCheck={!isSweepParamStructured}
+                placeholder={
+                  isSweepParamStructured
+                    ? `Paste a JSON array or one JSON value per line for ${sweepParam}…`
+                    : `Type or paste comma- or newline-separated ${sweepParam} values…`
+                }
+                className={`w-full rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500 ${
+                  isSweepParamStructured ? "font-mono text-[11px]" : ""
+                }`}
               />
               {sweepItems.length > 0 ? (
                 <div className="flex items-center gap-1 flex-wrap pt-0.5">
-                  {sweepItems.map(item => (
-                    <span
-                      key={item}
-                      className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white dark:bg-zinc-900 border border-teal-200 dark:border-teal-900 text-teal-800 dark:text-teal-300"
-                    >
-                      {item}
-                    </span>
-                  ))}
+                  {sweepItems.map((item, idx) => {
+                    let chipLabel = item;
+                    if (isSweepParamStructured) {
+                      try {
+                        chipLabel = formatCompactValue(JSON.parse(item));
+                      } catch {
+                        chipLabel = item.slice(0, 40);
+                      }
+                    }
+                    return (
+                      <span
+                        key={`${idx}-${chipLabel}`}
+                        title={item}
+                        className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white dark:bg-zinc-900 border border-teal-200 dark:border-teal-900 text-teal-800 dark:text-teal-300 max-w-[220px] truncate"
+                      >
+                        {chipLabel}
+                      </span>
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="flex items-center gap-2 text-[11px] text-zinc-500">
@@ -656,7 +827,9 @@ function ProtocolCard({
                   >
                     {sweepParam === "drug"
                       ? "fill example list (5 drugs)"
-                      : `use "${values[sweepParam] || sweepParam}"`}
+                      : isSweepParamStructured
+                        ? `use current ${sweepParam} JSON`
+                        : `use "${values[sweepParam] || sweepParam}"`}
                   </button>
                 </div>
               )}
@@ -666,25 +839,49 @@ function ProtocolCard({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 border-t border-teal-200/60 dark:border-teal-900/50">
                 {script.params
                   .filter(p => p.name !== sweepParam)
-                  .map(p => (
-                    <label key={p.name} className="block space-y-1">
-                      <span className="block text-[10px] font-medium uppercase tracking-wider text-zinc-400">
-                        Fixed · {p.name}
-                      </span>
-                      <input
-                        type="text"
-                        value={values[p.name] ?? ""}
-                        disabled={runningSelf}
-                        onChange={e =>
-                          setValues(prev => ({
-                            ...prev,
-                            [p.name]: e.target.value,
-                          }))
-                        }
-                        className="w-full rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2.5 py-1 text-xs text-zinc-900 dark:text-zinc-100"
-                      />
-                    </label>
-                  ))}
+                  .map(p => {
+                    const isFixedStructured = Boolean(
+                      paramMeta.get(p.name)?.isStructured
+                    );
+                    return (
+                      <label
+                        key={p.name}
+                        className={`block space-y-1 ${isFixedStructured ? "sm:col-span-2" : ""}`}
+                      >
+                        <span className="block text-[10px] font-medium uppercase tracking-wider text-zinc-400">
+                          Fixed · {p.name}
+                        </span>
+                        {isFixedStructured ? (
+                          <textarea
+                            value={values[p.name] ?? ""}
+                            disabled={runningSelf}
+                            rows={2}
+                            spellCheck={false}
+                            onChange={e =>
+                              setValues(prev => ({
+                                ...prev,
+                                [p.name]: e.target.value,
+                              }))
+                            }
+                            className="w-full rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2.5 py-1 font-mono text-[11px] text-zinc-900 dark:text-zinc-100"
+                          />
+                        ) : (
+                          <input
+                            type="text"
+                            value={values[p.name] ?? ""}
+                            disabled={runningSelf}
+                            onChange={e =>
+                              setValues(prev => ({
+                                ...prev,
+                                [p.name]: e.target.value,
+                              }))
+                            }
+                            className="w-full rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2.5 py-1 text-xs text-zinc-900 dark:text-zinc-100"
+                          />
+                        )}
+                      </label>
+                    );
+                  })}
               </div>
             )}
           </div>
@@ -735,7 +932,7 @@ function ProtocolCard({
             </span>
             <button
               type="button"
-              onClick={() => onForkToScratchpad(script)}
+              onClick={() => onForkToScratchpad(script, runs)}
               className="text-[11px] text-teal-400 hover:text-teal-300 font-medium"
             >
               Open in Scratchpad
@@ -787,16 +984,28 @@ function ProtocolCard({
                         <XCircle size={13} className="text-red-500 shrink-0" />
                       )}
                       {paramEntries.length > 0 ? (
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          {paramEntries.map(([k, v]) => (
-                            <span
-                              key={k}
-                              className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200"
-                            >
-                              <span className="text-zinc-400">{k}:</span>
-                              <span className="font-medium">{String(v)}</span>
-                            </span>
-                          ))}
+                        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                          {paramEntries.map(([k, v]) => {
+                            const formatted = formatCompactValue(v);
+                            const fullTitle =
+                              typeof v === "object" && v !== null
+                                ? JSON.stringify(v, null, 2)
+                                : String(v ?? "");
+                            return (
+                              <span
+                                key={k}
+                                title={fullTitle}
+                                className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-200 max-w-full"
+                              >
+                                <span className="text-zinc-400 shrink-0">
+                                  {k}:
+                                </span>
+                                <span className="font-medium truncate max-w-[280px]">
+                                  {formatted}
+                                </span>
+                              </span>
+                            );
+                          })}
                         </div>
                       ) : (
                         <span className="text-[11px] text-zinc-500">Run</span>
@@ -957,7 +1166,7 @@ export default function ScriptsTab() {
       params: Object.keys(params).map(k => ({
         name: k,
         description: k,
-        defaultValue: String(params[k]),
+        defaultValue: serializeParamDefault(params[k]),
       })),
       sourceTs,
     });
@@ -966,10 +1175,15 @@ export default function ScriptsTab() {
     setScriptDescription("");
   };
 
-  const handleForkToScratchpad = (sc: ScriptRecord) => {
+  const handleForkToScratchpad = (
+    sc: ScriptRecord,
+    scriptRuns: ScriptRunRecord[]
+  ) => {
     setSourceTs(sc.sourceTs);
-    const defaults: Record<string, string> = {};
-    for (const p of sc.params) defaults[p.name] = p.defaultValue || "";
+    const defaults: Record<string, unknown> = {};
+    for (const p of sc.params) {
+      defaults[p.name] = resolveParamDefaultValue(p, scriptRuns);
+    }
     setParamsText(JSON.stringify(defaults, null, 2));
     setScriptName(`${sc.name} (copy)`);
     setScriptDescription(sc.description || "");

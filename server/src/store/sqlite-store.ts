@@ -18,6 +18,10 @@ import type {
   ToolClass,
 } from "../../../core/src/ledger.js";
 import { prepareEvidenceDisplay } from "../anchors/verify.js";
+import {
+  isCorruptedObjectDefault,
+  serializeScriptParamDefault,
+} from "../runner/param-utils.js";
 import type {
   AnchorSpec,
   AnchorWitness,
@@ -1116,6 +1120,31 @@ export class SqliteLedgerStore {
       },
     }));
 
+    const scriptRuns = this.getScriptRuns(workspaceId);
+    const scripts = this.getScripts(workspaceId).map(sc => {
+      if (!sc.params.some(p => isCorruptedObjectDefault(p.defaultValue))) {
+        return sc;
+      }
+      const runsForScript = scriptRuns.filter(r => r.scriptId === sc.id);
+      return {
+        ...sc,
+        params: sc.params.map(p => {
+          if (!isCorruptedObjectDefault(p.defaultValue)) return p;
+          const matchingRun = runsForScript.find(
+            r =>
+              r.params &&
+              p.name in r.params &&
+              !isCorruptedObjectDefault(r.params[p.name])
+          );
+          if (!matchingRun) return p;
+          return {
+            ...p,
+            defaultValue: serializeScriptParamDefault(matchingRun.params[p.name]),
+          };
+        }),
+      };
+    });
+
     return {
       workspace,
       ledger,
@@ -1123,8 +1152,8 @@ export class SqliteLedgerStore {
       evidence,
       claims,
       messages: this.getMessages(workspaceId),
-      scripts: this.getScripts(workspaceId),
-      scriptRuns: this.getScriptRuns(workspaceId),
+      scripts,
+      scriptRuns,
       views: this.getViews(workspaceId),
       annotations: this.getAnnotations(workspaceId),
       promotions: this.getPromotions(workspaceId),

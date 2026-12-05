@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 import { STATUS_BADGE } from "../../lib/epistemic-ui.ts";
+import { formatCompactValue } from "../../lib/script-params.ts";
 import AnnotationBar from "./AnnotationBar.tsx";
 import type {
   BriefViewSpec,
@@ -201,7 +202,9 @@ function TableViewRenderer({
       const cmp =
         typeof av === "number" && typeof bv === "number"
           ? av - bv
-          : String(av).localeCompare(String(bv), undefined, { numeric: true });
+          : formatCompactValue(av).localeCompare(formatCompactValue(bv), undefined, {
+              numeric: true,
+            });
       return sortDir === "asc" ? cmp : -cmp;
     });
   }
@@ -262,7 +265,7 @@ function TableViewRenderer({
                       ) : typeof val === "boolean" ? (
                         val ? "Yes" : "No"
                       ) : (
-                        String(val)
+                        formatCompactValue(val)
                       )}
                     </td>
                   );

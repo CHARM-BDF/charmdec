@@ -13,6 +13,7 @@ import {
   isEmptyToolOutput,
   type ToolExecutor,
 } from "../runner/quickjs-runner.js";
+import { serializeScriptParamDefault } from "../runner/param-utils.js";
 import { summarizeLedger } from "../../../core/src/ops.js";
 import type {
   AnchorSpec,
@@ -711,7 +712,7 @@ export class ChatOrchestrator {
         params: Object.keys(params).map(k => ({
           name: k,
           description: k,
-          defaultValue: String(params[k]),
+          defaultValue: serializeScriptParamDefault(params[k]),
         })),
         sourceTs,
       });
