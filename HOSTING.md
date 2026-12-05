@@ -13,7 +13,15 @@ Run CharmDec as a **single PM2 process on any port** behind your reverse proxy (
 | **Eigenius Orchestrator** *(optional)* | Docker Compose (`orchestrator`) | `EIGENIUS_HTTP_PORT` (maps to `:8080`) | **Yes** (if remote agents use Eigenius MCP) | `/mcp` (Streamable HTTP) & `/health` |
 | **Eigenius Kernel** *(optional)* | Docker Compose (`kernel`) | `EIGENIUS_KERNEL_PORT` (maps to `:50051`) | **No** (loopback / Docker-internal only) | gRPC kernel (used by orchestrator & local CLI) |
 
-> **Single-port production mode:** Once `web/dist` is built (`npm run build`), CharmDec's Express server serves the frontend, REST API, SSE live sync, and `/mcp` from the **same port** — no Vite dev server is needed.
+> **Single-port production mode:** Once `web/dist` is built (`npm run build`), CharmDec's Express server serves all three route groups on the **same `PORT`** — no Vite dev server is needed:
+>
+> | Path on `127.0.0.1:<PORT>` | Serves |
+> | --- | --- |
+> | `/` (and any non-`/api`, non-`/mcp` path) | Built React Web UI (`web/dist`) |
+> | `/api/*` | REST API (`/api/workspaces`, `/api/settings`, `/api/health`, …) + SSE (`/api/events`) |
+> | `/mcp` | Streamable HTTP MCP endpoint (`POST` only; `405` on `GET`/`DELETE`) |
+>
+> If you expose the Web UI behind Basic Auth and keep `/mcp` unauthenticated (or on a separate MCP domain), **only** bypass auth on `/mcp` — never expose `/api/*` without auth.
 
 ---
 
@@ -39,8 +47,10 @@ Run CharmDec as a **single PM2 process on any port** behind your reverse proxy (
 
 ```bash
 cd /path/to/charmdec
+git submodule update --init
 npm run install:all
-npm run build   # builds web/dist served automatically by server
+(cd mcp-servers && npm run install:all)   # builds Node biomedical MCP servers
+npm run build                             # builds web/dist served automatically by server
 ```
 
 ### Environment variables (`CharmDec`)
@@ -137,13 +147,13 @@ Once your proxy exposes CharmDec (and optionally Eigenius) over HTTPS on your IP
 {
   "mcpServers": {
     "charmdec": {
-      "serverUrl": "https://<your-host>/mcp",
+      "url": "https://<your-host>/mcp",
       "headers": {
         "Authorization": "Bearer replace-with-a-long-random-secret"
       }
     },
     "eigenius": {
-      "serverUrl": "https://<your-eigenius-host-or-path>/mcp",
+      "url": "https://<your-eigenius-host-or-path>/mcp",
       "headers": {
         "Authorization": "Bearer <your-proxy-token-if-configured>"
       }
@@ -151,16 +161,16 @@ Once your proxy exposes CharmDec (and optionally Eigenius) over HTTPS on your IP
   }
 }
 ```
+*(Omit `headers` if you leave `/mcp` unauthenticated.)*
 
 ---
 
 ## 6. Security Checklist for a Public IP
 
 1. **Bind everything to `127.0.0.1`** (`HOST=127.0.0.1` in PM2, `127.0.0.1:<port>:...` in Eigenius override) so nothing bypasses your reverse proxy.
-2. **Gate `/mcp` (pick what fits your clients)**:
-   - On a private LAN / Tailscale / WireGuard / IP-allowlisted proxy, leaving `CHARMDEC_MCP_TOKEN` unset is fine.
-   - On an open public IP, either set `CHARMDEC_MCP_TOKEN` (Bearer header), **or** use an unguessable secret URL path at your proxy (e.g. `/<random-hex>/mcp` rewritten to `/mcp`) if your MCP client handles URL paths better than custom headers.
-   - Also gate Eigenius `/mcp` at the proxy (Eigenius has no built-in auth).
+2. **Decide your `/mcp` auth posture**:
+   - **Recommended:** Set `CHARMDEC_MCP_TOKEN` (Bearer header) and enforce an `Authorization` header check at your proxy for Eigenius `/mcp`.
+   - **Public `/mcp` + password-protected Web UI:** Viable for a non-confidential research demo if you disable `python-mcp` (step 3), leave `ANTHROPIC_API_KEY` unset on Eigenius, and restrict any public MCP route strictly to `/mcp` (never `/api/*`).
 3. **Disable `python-mcp` when internet-facing**: `mcp-servers/python-mcp` executes Python on the host. Omit `python` via `CHARMDEC_MCP_SERVERS` (e.g. `pubmed,chembl,clinical-trials,string-db,medik,dgidb,hpa,variant-domain,tooluniverse`) unless access is strictly private.
 4. **Protect the UI & `/api/*`**: CharmDec's `/api/*` endpoints (including `/api/settings` and `/api/workspaces/*/scripts/run`) assume a trusted user — gate browser access at your reverse proxy (Basic Auth, VPN, or IP allowlist).
 5. **Back up SQLite cleanly**: Because WAL mode is enabled, back up with `sqlite3 data/charmdec.db ".backup '/path/to/backup.db'"` rather than copying the raw `.db` file mid-write.

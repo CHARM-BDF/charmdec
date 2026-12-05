@@ -14,8 +14,8 @@ See [DESIGN.md](DESIGN.md) for the full architecture and verification boundary.
 - **Epistemic Code-Mode (`server/src/runner/`):** Run TypeScript scripts in **QuickJS-WASM** (zero ambient authority, 64 MB memory cap, CPU interrupt guard, fresh capability-free isolate per `ctx.derive`) plus hardened networkless Docker Python (`ctx.derivePython`) with read-only JSON inputs.
 - **Exact Anchor Verification & Bounded Repair (`server/src/anchors/`, `server/src/chat/`):** Structured `submit_claims` tool with deterministic `span`, `jsonpath`, and `whole` anchors. Switch per workspace between **Assisted** mode (bounded `SupersedeClaim` repairs with full audit trail) and **Strict Audit** mode (0 retries).
 - **Shared MCP Submodule (`mcp-servers/`):** Consumes [`CHARM-BDF/charm-mcp-servers`](https://github.com/CHARM-BDF/charm-mcp-servers) with declarative `registry.json` tool classes (`observation`, `literature`, `compute`, fail-closed `unclassified`) and `effect: "read"`.
-- **Full-Width Visual Workbench + Collapsible Chat Drawer (`web/`):** Interactive Evidence Graph, Canvas Notebook, dedicated **Eigenius** kernel sync tab, Claims, non-yanking Side Peek Inspector with exact span highlighting, Script Deck, and an optional collapsible right-hand built-in chat drawer (supports Vertex AI including `claude-sonnet-5-5`, Anthropic, Bedrock, OpenAI, Gemini, and Ollama).
-- **Eigenius Kernel Integration (`server/src/eigenius/`, `web/src/components/workbench/EigeniusTab.tsx`):** Programmatically export verified claims, evidence, and literature citations as ontology-compliant Eigon-JSON (`reflection` or `prov` bootstrap ontologies), commit them to [Eigenius](https://github.com/eigenius/eigenius) over MCP, and mirror committed layers and kernel-checked `ReasoningSentence` verdicts (`Verdict: Holds`) directly onto CharmDec's Evidence Graph, Side Inspector, and Eigenius tab.
+- **Full-Width Visual Workbench + Collapsible Chat Drawer (`web/`):** Retractable left sidebar (`⌘B`), interactive Evidence Graph, minimalist **Gentzen `Proofs` tab** for natural-deduction derivations and Eigenius verdicts, non-destructive **What-If Retract simulator** (powered by the Dafny-verified ledger core), Canvas Notebook, dedicated **Eigenius** kernel sync tab, Claims, error-filtered Evidence inspector with exact span highlighting, **Protocol Runner + Batch Sweeps** (auto-publishing deterministic Notebook tables), and an optional collapsible right-hand built-in chat drawer (supports Vertex AI including `claude-sonnet-5-5`, Anthropic, Bedrock, OpenAI, Gemini, and Ollama).
+- **Eigenius Kernel Integration (`server/src/eigenius/`, `web/src/components/workbench/EigeniusTab.tsx`, `ProofsTab.tsx`):** Programmatically export verified claims, evidence, and literature citations as ontology-compliant Eigon-JSON (`reflection` or `prov` bootstrap ontologies), commit them to [Eigenius](https://github.com/eigenius/eigenius) over MCP, and mirror committed layers, structured proof trees, and kernel-checked `ReasoningSentence` / `InstitutionVerdict` verdicts (`Verdict: Holds`) directly onto CharmDec's Evidence Graph, Proofs tab, Side Inspector, and Eigenius tab.
 
 ## Quick Start
 
@@ -23,8 +23,9 @@ See [DESIGN.md](DESIGN.md) for the full architecture and verification boundary.
 # 1. Initialize shared MCP servers submodule (if not cloned with --recursive)
 git submodule update --init
 
-# 2. Install server & web dependencies
+# 2. Install server, web, and Node biomedical MCP server dependencies
 npm run install:all
+(cd mcp-servers && npm run install:all)
 
 # 3. (Optional) Configure built-in chat provider credentials in server/.env
 #    For Google Vertex AI: run `gcloud auth application-default login` and set GOOGLE_CLOUD_PROJECT
