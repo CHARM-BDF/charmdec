@@ -35,6 +35,26 @@ function shortToolServer(toolName: string): string {
   return idx === -1 ? toolName : toolName.slice(0, idx);
 }
 
+function parseClaimIdRef(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isInteger(raw) && raw >= 0) return raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    const labelMatch = trimmed.match(/^C(\d+)$/i);
+    if (labelMatch) {
+      const n = Number(labelMatch[1]) - 1;
+      return n >= 0 ? n : null;
+    }
+    if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  }
+  return null;
+}
+
+function shortIriTail(iri: unknown): string | null {
+  if (typeof iri !== "string" || !iri.trim()) return null;
+  const parts = iri.trim().split(/[:/#]/).filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1] : iri.trim();
+}
+
 function extractProofParts(
   tree: JustificationNode | undefined
 ): { rules: RuleMeta[]; premiseClaimIds: number[] } {
@@ -42,25 +62,85 @@ function extractProofParts(
   const premiseClaimIds: number[] = [];
   const seen = new Set<number>();
 
-  const walk = (node: JustificationNode | undefined) => {
-    if (!node) return;
-    if (node.kind === "rule") {
+  const walk = (raw: unknown) => {
+    if (!raw || typeof raw !== "object") return;
+    const node = raw as Record<string, unknown>;
+    const kind = typeof node.kind === "string" ? node.kind : "";
+    const kindLower = kind.toLowerCase();
+
+    if (kindLower === "rule") {
       rules.push({
-        label: node.label,
-        formula: node.formula,
-        description: node.description,
-        resourceIri: node.resourceIri,
+        label:
+          (typeof node.label === "string" && node.label) ||
+          shortIriTail(node.resourceIri) ||
+          "rule",
+        formula: typeof node.formula === "string" ? node.formula : undefined,
+        description:
+          typeof node.description === "string" ? node.description : undefined,
+        resourceIri:
+          typeof node.resourceIri === "string" ? node.resourceIri : undefined,
       });
       return;
     }
-    if (node.kind === "claim") {
-      if (typeof node.claimId === "number" && !seen.has(node.claimId)) {
-        seen.add(node.claimId);
-        premiseClaimIds.push(node.claimId);
+
+    if (kindLower === "institutionverdict") {
+      const diag =
+        typeof node.diagnostic === "string" ? node.diagnostic : undefined;
+      const pVal =
+        typeof node.pValue === "number"
+          ? `p = ${node.pValue < 0.001 ? node.pValue.toExponential(2) : node.pValue.toFixed(4)}`
+          : undefined;
+      rules.push({
+        label:
+          shortIriTail(node.planIri) ||
+          (typeof node.label === "string" && node.label) ||
+          "InstitutionVerdict",
+        formula: [diag, pVal].filter(Boolean).join(" · ") || undefined,
+        resourceIri:
+          typeof node.planIri === "string" ? node.planIri : undefined,
+      });
+      return;
+    }
+
+    const cid = parseClaimIdRef(node.claimId);
+    if (kindLower === "claim" || cid !== null) {
+      if (cid !== null && !seen.has(cid)) {
+        seen.add(cid);
+        premiseClaimIds.push(cid);
       }
       return;
     }
-    for (const ch of node.children) walk(ch);
+
+    // Recurse across any standard child container shape (n-ary or binary App trees)
+    let walkedChild = false;
+    for (const key of ["children", "premises", "args"] as const) {
+      const arr = node[key];
+      if (Array.isArray(arr)) {
+        walkedChild = true;
+        for (const ch of arr) walk(ch);
+      }
+    }
+    if (node.left && typeof node.left === "object") {
+      walkedChild = true;
+      walk(node.left);
+    }
+    if (node.right && typeof node.right === "object") {
+      walkedChild = true;
+      walk(node.right);
+    }
+
+    // Leaf non-claim resource in an App tree (e.g. `{ kind: "Declared", resourceIri: "...:rule_..." }`)
+    if (!walkedChild && (typeof node.resourceIri === "string" || typeof node.label === "string")) {
+      rules.push({
+        label:
+          (typeof node.label === "string" && node.label) ||
+          shortIriTail(node.resourceIri) ||
+          kind ||
+          "rule",
+        resourceIri:
+          typeof node.resourceIri === "string" ? node.resourceIri : undefined,
+      });
+    }
   };
 
   walk(tree);
@@ -213,22 +293,39 @@ function GentzenNode({
                 className={`flex-1 ${
                   failed
                     ? "border-t border-dashed border-rose-400"
-                    : "border-t border-zinc-300 dark:border-zinc-700"
+                    : verified
+                      ? "border-t-[3px] border-double border-emerald-600 dark:border-emerald-400"
+                      : "border-t border-zinc-300 dark:border-zinc-700"
                 }`}
               />
               <span
                 className={`text-[10px] font-mono whitespace-nowrap ${
                   isSimBroken
                     ? "text-rose-500 dark:text-rose-400"
-                    : "text-zinc-400 dark:text-zinc-500"
+                    : verified
+                      ? "text-emerald-700 dark:text-emerald-300 font-semibold"
+                      : "text-zinc-400 dark:text-zinc-500"
                 }`}
               >
                 {isDirectSimClaim
                   ? "simulated retract"
                   : isCascadedSimClaim
                     ? "broken"
-                    : claim.effectiveKind}
+                    : verified && rules[0]?.label
+                      ? rules[0].label
+                      : claim.effectiveKind}
               </span>
+              {verified && promo && !failed && (
+                <button
+                  type="button"
+                  onClick={() => onInspectLayer(promo.layerId)}
+                  title={`Eigenius kernel Verdict: Holds (layer ${promo.layerId.slice(0, 12)})`}
+                  className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline whitespace-nowrap"
+                >
+                  <Check size={11} strokeWidth={2.5} />
+                  <span>Holds</span>
+                </button>
+              )}
             </div>
           </div>
         )}
