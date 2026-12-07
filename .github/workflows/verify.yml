@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_mutation:
+        description: Run Quint contract mutation suite
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,7 +22,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
         with:
@@ -28,6 +34,10 @@ jobs:
         with:
           node-version: '24'
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+            web/package-lock.json
       - run: npm ci
       - run: npm ci
         working-directory: server
@@ -35,5 +45,8 @@ jobs:
         working-directory: web
       - run: npm install --global @informalsystems/quint@0.32.0
       - run: npm run verify:all
+      - name: Run Quint contract mutation suite
+        if: ${{ inputs.run_mutation }}
+        run: npm run verify:quint:mutate
       - name: Check generated files are current
         run: git diff --exit-code -- core/src/ledger.dfy.gen core/src/ledger.dfy specs/ledger.contracts.qnt

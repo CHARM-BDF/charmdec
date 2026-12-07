@@ -20,9 +20,10 @@
     "typecheck:web": "cd web && npm run typecheck",
     "verify:dafny": "lsc check --backend=dafny",
     "verify:quint:emit": "lemmascript-quint check core/src/ledger.ts --out=specs/ledger.contracts.qnt --manifest=specs/contracts.manifest.json",
+    "verify:quint:sim": "quint run specs/protocol.qnt --backend=typescript --invariant=Safety --max-samples=500 --max-steps=25 --seed=0xc4a1d --verbosity=1",
     "verify:quint:tlc": "lemmascript-quint verify specs/protocol_exhaustive.qnt --main=protocol_exhaustive --invariant=Safety --verifier=tlc",
     "verify:quint:mutate": "lemmascript-quint mutate core/src/ledger.ts --spec=specs/protocol.qnt --contracts=specs/ledger.contracts.qnt --invariant=Safety --fn=resolveEffectiveKind,computeLocalStatus,propagateClaimStatus --max-samples=200 --seed=0xc4a1d",
-    "verify:all": "npm run verify:dafny && npm run verify:quint:emit && npm run verify:quint:tlc && npm run test:core && npm run test:mbt && npm run typecheck:server && npm run test:server && npm run build:web"
+    "verify:all": "npm run verify:dafny && npm run verify:quint:emit && npm run verify:quint:sim && npm run verify:quint:tlc && npm run test:core && npm run test:mbt && npm run typecheck:server && npm run test:server && npm run build:web"
   },
   "devDependencies": {
     "lemmascript": "^0.6.18",

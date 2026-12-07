@@ -152,6 +152,7 @@ npm run verify:all
 # Or run individual stages:
 npm run verify:dafny         # LemmaScript check over LemmaScript-files.txt (Dafny)
 npm run verify:quint:emit    # Emit Quint contracts from core/src/ledger.ts
+npm run verify:quint:sim     # 500-trace Quint simulation over full protocol (DNF premises, retract, supersession)
 npm run verify:quint:tlc     # Exhaustive TLC model check (Safety invariant)
 npm run verify:quint:mutate  # Contract mutation adequacy
 npm run test:core
