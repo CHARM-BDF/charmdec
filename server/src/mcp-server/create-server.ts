@@ -615,6 +615,16 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
           const toolArgs = (args.args as Record<string, unknown>) || {};
           const derivedFrom = normalizeIdList(args.derivedFrom, "E") || [];
 
+          const settings = store.loadSettings();
+          const sepIdx = toolName.indexOf("__");
+          const serverName = sepIdx === -1 ? "" : toolName.slice(0, sepIdx);
+          if (
+            settings.blockedTools.includes(toolName) ||
+            (serverName && settings.blockedServers.includes(serverName))
+          ) {
+            return fail(`Tool "${toolName}" is blocked in settings.`);
+          }
+
           const meta = mcp.getToolMetadata(toolName);
           const res = await mcp.callTool(toolName, toolArgs);
           const status: EvidenceStatus = res.isError
@@ -761,6 +771,16 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
           const rawClaims = Array.isArray(args.claims)
             ? (args.claims as Array<Record<string, unknown>>)
             : [];
+
+          const ws = store.getWorkspace(wsId);
+          const hasSupersede = rawClaims.some(
+            item => parseIndex(item.supersedes, "C") !== null
+          );
+          if (hasSupersede && ws && (ws.repairMode === "strict" || ws.maxRepairRounds <= 0)) {
+            return fail(
+              "Superseding claim repairs are forbidden in Strict Audit mode (maxRepairRounds = 0)."
+            );
+          }
 
           const localMap = new Map<string, number>();
           const submitted: Array<Record<string, unknown>> = [];
@@ -945,7 +965,7 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
         case "charmdec_record_promotion": {
           const wsId = resolveWorkspaceId();
           if (!wsId) return fail("Workspace ID is required.");
-          const branch = String(args.branch || "main").trim();
+          const branch = String(args.branch || "main").trim() || "main";
           const layerId = String(args.layerId || "").trim();
           const entries = Array.isArray(args.entries)
             ? (args.entries as Array<Record<string, unknown>>)
@@ -954,25 +974,47 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
             return fail("layerId and non-empty entries array are required.");
           }
 
-          const recorded = entries.map(entry => {
+          const ledger = store.getLedger(wsId);
+          const validatedEntries: Array<{
+            targetType: PromotionTargetType;
+            targetId: string;
+            resourceIri: string;
+            taskId?: string;
+            verdict?: string;
+            notes?: string;
+            proof?: import("../types.js").EigeniusProofSpec;
+          }> = [];
+
+          for (const entry of entries) {
             const targetType = String(entry.targetType || "claim") as PromotionTargetType;
+            const resourceIri = String(entry.resourceIri || "").trim();
+            if (!resourceIri) {
+              return fail("Each promotion entry requires a non-empty resourceIri.");
+            }
+
             let normalizedTargetId = String(entry.targetId ?? "").trim();
             if (targetType === "claim") {
               const idx = parseIndex(normalizedTargetId, "C");
-              if (idx !== null) normalizedTargetId = String(idx);
+              if (idx === null || idx < 0 || idx >= ledger.claims.length) {
+                return fail(`Promotion target claim does not exist: ${normalizedTargetId}`);
+              }
+              normalizedTargetId = String(idx);
             } else if (targetType === "evidence") {
               const idx = parseIndex(normalizedTargetId, "E");
-              if (idx !== null) normalizedTargetId = String(idx);
-            } else {
+              if (idx === null || idx < 0 || idx >= ledger.evidence.length) {
+                return fail(`Promotion target evidence does not exist: ${normalizedTargetId}`);
+              }
+              normalizedTargetId = String(idx);
+            } else if (targetType === "workspace") {
               normalizedTargetId = normalizedTargetId || "workspace";
+            } else {
+              return fail(`Invalid promotion targetType: ${String(entry.targetType)}`);
             }
 
-            return store.recordPromotion(wsId, {
+            validatedEntries.push({
               targetType,
               targetId: normalizedTargetId,
-              branch,
-              layerId,
-              resourceIri: String(entry.resourceIri || ""),
+              resourceIri,
               taskId: entry.taskId ? String(entry.taskId) : undefined,
               verdict: entry.verdict ? String(entry.verdict) : undefined,
               notes: entry.notes ? String(entry.notes) : undefined,
@@ -981,7 +1023,21 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
                   ? (entry.proof as import("../types.js").EigeniusProofSpec)
                   : undefined,
             });
-          });
+          }
+
+          const recorded = validatedEntries.map(entry =>
+            store.recordPromotion(wsId, {
+              targetType: entry.targetType,
+              targetId: entry.targetId,
+              branch,
+              layerId,
+              resourceIri: entry.resourceIri,
+              taskId: entry.taskId,
+              verdict: entry.verdict,
+              notes: entry.notes,
+              proof: entry.proof,
+            })
+          );
 
           bus.emitChange(wsId, `eigenius_promoted:${layerId.slice(0, 12)}`);
           return ok({ recordedCount: recorded.length, promotions: recorded });
