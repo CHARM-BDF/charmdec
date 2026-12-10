@@ -124,7 +124,10 @@ export function buildEigeniusPromotionBundle(
     const trimmed = String(raw ?? "").trim();
     if (/^\d+$/.test(trimmed)) return Number(trimmed);
     const m = trimmed.match(new RegExp(`^${prefix}(\\d+)$`, "i"));
-    if (m) return Math.max(0, Number(m[1]) - 1);
+    if (m) {
+      const n = Number(m[1]);
+      return n >= 1 ? n - 1 : null;
+    }
     return null;
   };
   const disputedClaimIds = new Set<number>();
@@ -142,6 +145,12 @@ export function buildEigeniusPromotionBundle(
   }
 
   const excluded: ExcludedPromotionItem[] = [];
+  const excludedLabels = new Set<string>();
+  const recordExcluded = (label: string, reason: string): void => {
+    if (excludedLabels.has(label)) return;
+    excludedLabels.add(label);
+    excluded.push({ label, reason });
+  };
   const selectedClaimIds = new Set<number>();
 
   const candidateClaims = opts.claimIds
@@ -150,7 +159,7 @@ export function buildEigeniusPromotionBundle(
         .filter((c): c is HydratedClaim => c !== undefined)
     : snapshot.claims.filter(c => c.status !== "superseded");
 
-  const getExclusionReason = (c: HydratedClaim): string | null => {
+  const getLocalExclusionReason = (c: HydratedClaim): string | null => {
     if (c.status === "retracted" || c.status === "superseded") {
       return `claim status is ${c.status}`;
     }
@@ -170,28 +179,104 @@ export function buildEigeniusPromotionBundle(
     return null;
   };
 
+  const getPremiseGroups = (c: HydratedClaim): number[][] => {
+    if (Array.isArray(c.premiseGroups) && c.premiseGroups.length > 0) {
+      return c.premiseGroups;
+    }
+    return c.premises.length > 0 ? [c.premises] : [];
+  };
+
+  const eligibilityMemo = new Map<number, string | null>();
+  const visiting = new Set<number>();
+
+  const getExclusionReason = (cid: number): string | null => {
+    if (eligibilityMemo.has(cid)) return eligibilityMemo.get(cid)!;
+    if (visiting.has(cid)) return "cyclic premise reference";
+
+    const c = claimsById.get(cid);
+    if (!c) {
+      return `referenced premise C${cid + 1} does not exist`;
+    }
+
+    const localReason = getLocalExclusionReason(c);
+    if (localReason !== null) {
+      eligibilityMemo.set(cid, localReason);
+      return localReason;
+    }
+
+    const groups = getPremiseGroups(c);
+    if (groups.length === 0) {
+      eligibilityMemo.set(cid, null);
+      return null;
+    }
+
+    visiting.add(cid);
+    let firstPremiseFailure: string | null = null;
+    let hasEligibleGroup = false;
+
+    for (const grp of groups) {
+      if (grp.length === 0) continue;
+      let groupOk = true;
+      for (const pid of grp) {
+        const premReason = getExclusionReason(pid);
+        if (premReason !== null) {
+          groupOk = false;
+          if (firstPremiseFailure === null) {
+            const pLabel = claimsById.get(pid)?.label ?? `C${pid + 1}`;
+            firstPremiseFailure = `depends on excluded premise ${pLabel} (${premReason})`;
+          }
+          break;
+        }
+      }
+      if (groupOk) {
+        hasEligibleGroup = true;
+        break;
+      }
+    }
+
+    visiting.delete(cid);
+    const result = hasEligibleGroup
+      ? null
+      : (firstPremiseFailure ?? "has no eligible supporting premise group");
+    eligibilityMemo.set(cid, result);
+    return result;
+  };
+
   for (const c of candidateClaims) {
-    const reason = getExclusionReason(c);
+    const reason = getExclusionReason(c.id);
     if (reason) {
-      excluded.push({ label: c.label, reason });
+      recordExcluded(c.label, reason);
       continue;
     }
     selectedClaimIds.add(c.id);
   }
 
-  // Pull transitive premise claims only if they are also eligible (not broken, excluded inferred, or disputed)
+  // Pull transitive premise claims from eligible supporting groups; record any skipped ineligible premises
   const claimQueue = [...selectedClaimIds];
   while (claimQueue.length > 0) {
     const cid = claimQueue.shift()!;
     const c = claimsById.get(cid);
     if (!c) continue;
-    for (const pid of c.premises) {
-      if (selectedClaimIds.has(pid)) continue;
-      const premise = claimsById.get(pid);
-      if (!premise) continue;
-      if (getExclusionReason(premise) !== null) continue;
-      selectedClaimIds.add(pid);
-      claimQueue.push(pid);
+    const groups = getPremiseGroups(c);
+    for (const grp of groups) {
+      if (grp.length === 0) continue;
+      const groupEligible = grp.every(pid => getExclusionReason(pid) === null);
+      if (groupEligible) {
+        for (const pid of grp) {
+          if (selectedClaimIds.has(pid)) continue;
+          if (!claimsById.has(pid)) continue;
+          selectedClaimIds.add(pid);
+          claimQueue.push(pid);
+        }
+      } else {
+        for (const pid of grp) {
+          const premise = claimsById.get(pid);
+          const premReason = getExclusionReason(pid);
+          if (premise && premReason !== null) {
+            recordExcluded(premise.label, premReason);
+          }
+        }
+      }
     }
   }
 
@@ -390,9 +475,12 @@ export function buildEigeniusPromotionBundle(
       if (c.evidenceId.tag === "present") {
         claimRes["urn:eigenius:prov:had_primary_source"] =
           `${ns}:evidence:e${c.evidenceId.id + 1}`;
-      } else if (c.premises.length > 0) {
-        claimRes["urn:eigenius:prov:had_primary_source"] =
-          `${ns}:claim:c${c.premises[0] + 1}`;
+      } else {
+        const primaryPremise = c.premises.find(pid => selectedClaimIds.has(pid));
+        if (primaryPremise !== undefined) {
+          claimRes["urn:eigenius:prov:had_primary_source"] =
+            `${ns}:claim:c${primaryPremise + 1}`;
+        }
       }
       eigonJson.push(claimRes);
 

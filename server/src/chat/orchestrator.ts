@@ -407,6 +407,24 @@ export class ChatOrchestrator {
           }
 
           // External MCP tool call -> executes in parallel & records directly in verified Ledger!
+          const settings = this.store.loadSettings();
+          const sepIdx = tc.name.indexOf("__");
+          const serverName = sepIdx === -1 ? "" : tc.name.slice(0, sepIdx);
+          if (
+            settings.blockedTools.includes(tc.name) ||
+            (serverName && settings.blockedServers.includes(serverName))
+          ) {
+            const msg = `Tool "${tc.name}" is blocked in settings.`;
+            return {
+              tc,
+              llmText: msg,
+              displayResult: msg,
+              isError: true,
+              durationMs: Date.now() - started,
+              emittedEvents: [] as SSEEvent[],
+            };
+          }
+
           const meta = this.toolExecutor.getToolMetadata(tc.name);
           const res = await this.toolExecutor.callTool(tc.name, tc.arguments);
           const evStatus: EvidenceStatus = res.isError

@@ -336,3 +336,62 @@ test("Strict Audit mode blocks in-loop supersession repair (maxRepairRounds = 0)
     store.close();
   }
 });
+
+test("ChatOrchestrator refuses to execute tools blocked by blockedTools or blockedServers", async () => {
+  const store = new SqliteLedgerStore(":memory:");
+  try {
+    const ws = store.createWorkspace("Blocked Tools Chat");
+    const settings = store.loadSettings();
+    store.saveSettings({
+      ...settings,
+      blockedTools: ["variant__lookup"],
+      blockedServers: ["pubmed"],
+    });
+
+    const executed: string[] = [];
+    const baseExec = createMockExecutor();
+    const trackingExec: ToolExecutor = {
+      getToolMetadata: name => baseExec.getToolMetadata(name),
+      callTool: async (name, args) => {
+        executed.push(name);
+        return baseExec.callTool(name, args);
+      },
+    };
+
+    const orch = new ChatOrchestrator(store, trackingExec);
+    const provider = createScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          toolCall: { id: "b1", name: "variant__lookup", arguments: {} },
+        },
+        {
+          type: "tool_call",
+          toolCall: { id: "b2", name: "pubmed__search", arguments: {} },
+        },
+        { type: "done" },
+      ],
+      [{ type: "delta", content: "Blocked." }, { type: "done" }],
+    ]);
+
+    const events: SSEEvent[] = [];
+    for await (const ev of orch.runTurn({
+      workspaceId: ws.id,
+      userMessage: "Call blocked tools",
+      provider,
+      mcpTools: [],
+    })) {
+      events.push(ev);
+    }
+
+    assert.equal(executed.length, 0);
+    const toolResults = events.filter(e => e.event === "tool_result");
+    assert.equal(toolResults.length, 2);
+    for (const tr of toolResults) {
+      assert.equal(tr.data.isError, true);
+    }
+    assert.equal(store.getLedger(ws.id).evidence.length, 0);
+  } finally {
+    store.close();
+  }
+});
