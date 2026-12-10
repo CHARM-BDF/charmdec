@@ -407,6 +407,24 @@ export class ChatOrchestrator {
           }
 
           // External MCP tool call -> executes in parallel & records directly in verified Ledger!
+          const settings = this.store.loadSettings();
+          const sepIdx = tc.name.indexOf("__");
+          const serverName = sepIdx === -1 ? "" : tc.name.slice(0, sepIdx);
+          if (
+            settings.blockedTools.includes(tc.name) ||
+            (serverName && settings.blockedServers.includes(serverName))
+          ) {
+            const msg = `Tool "${tc.name}" is blocked in settings.`;
+            return {
+              tc,
+              llmText: msg,
+              displayResult: msg,
+              isError: true,
+              durationMs: Date.now() - started,
+              emittedEvents: [] as SSEEvent[],
+            };
+          }
+
           const meta = this.toolExecutor.getToolMetadata(tc.name);
           const res = await this.toolExecutor.callTool(tc.name, tc.arguments);
           const evStatus: EvidenceStatus = res.isError
@@ -572,7 +590,13 @@ export class ChatOrchestrator {
 
     let hasSupersede = false;
     for (const item of ordered) {
-      if (item.supersedes !== undefined) hasSupersede = true;
+      if (
+        item.supersedes !== undefined &&
+        item.supersedes !== null &&
+        String(item.supersedes).trim() !== ""
+      ) {
+        hasSupersede = true;
+      }
     }
 
     if (hasSupersede && getRepairCount() >= maxRepairRounds) {
@@ -588,6 +612,41 @@ export class ChatOrchestrator {
         durationMs: Date.now() - started,
         emittedEvents: [] as SSEEvent[],
       };
+    }
+
+    if (hasSupersede) {
+      const currentLedger = this.store.getLedger(workspaceId);
+      const supersededInBatch = new Set<number>();
+      for (const item of ordered) {
+        if (
+          item.supersedes === undefined ||
+          item.supersedes === null ||
+          String(item.supersedes).trim() === ""
+        ) {
+          continue;
+        }
+        const oldIdx = parseLabelIndex(item.supersedes, "C");
+        let errMsg: string | null = null;
+        if (oldIdx === null || oldIdx < 0 || oldIdx >= currentLedger.claims.length) {
+          errMsg = `Repair rejected: cannot supersede non-existent claim ${String(item.supersedes)}.`;
+        } else if (currentLedger.claims[oldIdx].supersededBy.tag === "present") {
+          const replacementLabel = `C${currentLedger.claims[oldIdx].supersededBy.id + 1}`;
+          errMsg = `Repair rejected: claim C${oldIdx + 1} was already superseded by ${replacementLabel}; supersede ${replacementLabel} instead.`;
+        } else if (supersededInBatch.has(oldIdx)) {
+          errMsg = `Repair rejected: claim C${oldIdx + 1} cannot be superseded more than once in the same batch.`;
+        }
+        if (errMsg) {
+          return {
+            tc,
+            llmText: errMsg,
+            displayResult: errMsg,
+            isError: true,
+            durationMs: Date.now() - started,
+            emittedEvents: [] as SSEEvent[],
+          };
+        }
+        supersededInBatch.add(oldIdx!);
+      }
     }
 
     if (hasSupersede) incRepairCount();

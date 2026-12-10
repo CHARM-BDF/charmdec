@@ -237,3 +237,238 @@ test("MCP charmdec_prepare_promotion -> charmdec_record_promotion updates worksp
     store.close();
   }
 });
+
+test("buildEigeniusPromotionBundle excludes claims whose only premise path is disputed, prevents dangling prov links, and preserves DNF fallback", () => {
+  const store = new SqliteLedgerStore(":memory:");
+  try {
+    const ws = store.createWorkspace("Provenance Integrity");
+    const ev = store.recordEvidence(ws.id, {
+      toolClass: "observation",
+      status: "valid",
+      derivedFrom: [],
+      toolName: "medik__query",
+      args: {},
+      contentText: "Gene A regulates Gene B.",
+      runtime: "mcp",
+    });
+
+    // C1 (id 0): certified observed, then disputed
+    const c1 = store.assertClaim(ws.id, {
+      claimedKind: "observed",
+      evidenceId: { tag: "present", id: ev.evidenceId },
+      anchorVerified: true,
+      hasLocator: false,
+      premises: [],
+      statement: "Disputed premise C1.",
+    });
+    store.addAnnotation({
+      workspaceId: ws.id,
+      targetType: "claim",
+      targetId: "C1",
+      stance: "disputed",
+      body: "C1 is disputed.",
+    });
+
+    // C2 (id 1): marked claim resting solely on disputed C1 (no direct evidence)
+    const c2 = store.assertClaim(ws.id, {
+      claimedKind: "marked",
+      evidenceId: { tag: "absent" },
+      anchorVerified: false,
+      hasLocator: false,
+      premises: [c1.claimId],
+      statement: "C2 depends only on disputed C1.",
+    });
+
+    // Explicitly selecting C2 in prov mode must exclude C2 (with a non-empty excluded entry)
+    // and must NOT emit a dangling had_primary_source pointing to absent C1.
+    const snap1 = store.getWorkspaceSnapshot(ws.id)!;
+    const bundle1 = buildEigeniusPromotionBundle(snap1, {
+      claimIds: [c2.claimId],
+      ontologyMode: "prov",
+    });
+    assert.equal(bundle1.summary.includedClaims, 0);
+    assert.equal(bundle1.excluded.length, 1);
+    assert.equal(bundle1.excluded[0].label, "C2");
+    assert.match(bundle1.excluded[0].reason, /C1.*disputed/i);
+    assert.equal(
+      bundle1.eigonJson.some(
+        r => r["urn:eigenius:prov:had_primary_source"] !== undefined
+      ),
+      false
+    );
+
+    // Add C3 (id 2): undisputed certified observed, and C4 (id 3): disjunctive DNF [[C1], [C3]]
+    const c3 = store.assertClaim(ws.id, {
+      claimedKind: "observed",
+      evidenceId: { tag: "present", id: ev.evidenceId },
+      anchorVerified: true,
+      hasLocator: false,
+      premises: [],
+      statement: "Undisputed alternative premise C3.",
+    });
+    const c4 = store.assertClaim(ws.id, {
+      claimedKind: "marked",
+      evidenceId: { tag: "absent" },
+      anchorVerified: false,
+      hasLocator: false,
+      premises: [],
+      premiseGroups: [[c1.claimId], [c3.claimId]],
+      statement: "C4 supported by C1 OR C3.",
+    });
+
+    // Bogus "C0" disputed annotation must NOT accidentally dispute C1 (or any other claim)
+    const c5 = store.assertClaim(ws.id, {
+      claimedKind: "observed",
+      evidenceId: { tag: "present", id: ev.evidenceId },
+      anchorVerified: true,
+      hasLocator: false,
+      premises: [],
+      statement: "Independent claim C5.",
+    });
+    store.addAnnotation({
+      workspaceId: ws.id,
+      targetType: "claim",
+      targetId: "C0",
+      stance: "disputed",
+      body: "Invalid 0-based C-label should be ignored.",
+    });
+
+    const snap2 = store.getWorkspaceSnapshot(ws.id)!;
+    const bundle2 = buildEigeniusPromotionBundle(snap2, {
+      claimIds: [c4.claimId],
+      ontologyMode: "prov",
+    });
+
+    const includedIds = new Set(
+      bundle2.manifest
+        .filter(m => m.targetType === "claim")
+        .map(m => Number(m.targetId))
+    );
+    assert.equal(includedIds.has(c4.claimId), true);
+    assert.equal(includedIds.has(c3.claimId), true);
+    assert.equal(includedIds.has(c1.claimId), false);
+    assert.ok(bundle2.excluded.some(e => e.label === "C1"));
+
+    // C4's had_primary_source must reference included C3, never absent C1
+    const c4Res = bundle2.eigonJson.find(
+      r => r["urn:eigenius:core:short_name"] === "C4"
+    );
+    assert.ok(c4Res);
+    const primarySource = String(c4Res["urn:eigenius:prov:had_primary_source"]);
+    assert.match(primarySource, /:claim:c3$/);
+    const emittedIris = new Set(bundle2.eigonJson.map(r => String(r["@id"])));
+    assert.ok(emittedIris.has(primarySource));
+
+    // Verify bogus "C0" annotation does not accidentally map to C1 (index 0)
+    const wsC0 = store.createWorkspace("C0 Label Guard");
+    const evC0 = store.recordEvidence(wsC0.id, {
+      toolClass: "observation",
+      status: "valid",
+      derivedFrom: [],
+      toolName: "medik__query",
+      args: {},
+      contentText: "Fact 1.",
+      runtime: "mcp",
+    });
+    store.assertClaim(wsC0.id, {
+      claimedKind: "observed",
+      evidenceId: { tag: "present", id: evC0.evidenceId },
+      anchorVerified: true,
+      hasLocator: false,
+      premises: [],
+      statement: "Undisputed C1.",
+    });
+    store.addAnnotation({
+      workspaceId: wsC0.id,
+      targetType: "claim",
+      targetId: "C0",
+      stance: "disputed",
+      body: "Invalid 0-based C-label should be ignored.",
+    });
+    const bundleC0 = buildEigeniusPromotionBundle(
+      store.getWorkspaceSnapshot(wsC0.id)!
+    );
+    assert.equal(bundleC0.summary.includedClaims, 1);
+    assert.equal(bundleC0.excluded.length, 0);
+
+    const bundle3 = buildEigeniusPromotionBundle(snap2, {
+      claimIds: [c5.claimId],
+    });
+    assert.equal(bundle3.summary.includedClaims, 1);
+
+    // C4 = (C1 AND C2) OR C3 with C2 disputed and C1 independently included:
+    // C4 must cite its eligible support C3, NOT C1 from the broken [C1, C2] group.
+    const wsDnf = store.createWorkspace("DNF Eligible Primary Source");
+    const evDnf = store.recordEvidence(wsDnf.id, {
+      toolClass: "observation",
+      status: "valid",
+      derivedFrom: [],
+      toolName: "medik__query",
+      args: {},
+      contentText: "Evidence for DNF test.",
+      runtime: "mcp",
+    });
+    const d1 = store.assertClaim(wsDnf.id, {
+      claimedKind: "observed",
+      evidenceId: { tag: "present", id: evDnf.evidenceId },
+      anchorVerified: true,
+      hasLocator: false,
+      premises: [],
+      statement: "Undisputed C1.",
+    });
+    const d2 = store.assertClaim(wsDnf.id, {
+      claimedKind: "observed",
+      evidenceId: { tag: "present", id: evDnf.evidenceId },
+      anchorVerified: true,
+      hasLocator: false,
+      premises: [],
+      statement: "Disputed C2.",
+    });
+    store.addAnnotation({
+      workspaceId: wsDnf.id,
+      targetType: "claim",
+      targetId: "C2",
+      stance: "disputed",
+      body: "C2 is disputed.",
+    });
+    const d3 = store.assertClaim(wsDnf.id, {
+      claimedKind: "observed",
+      evidenceId: { tag: "present", id: evDnf.evidenceId },
+      anchorVerified: true,
+      hasLocator: false,
+      premises: [],
+      statement: "Undisputed C3.",
+    });
+    const d4 = store.assertClaim(wsDnf.id, {
+      claimedKind: "marked",
+      evidenceId: { tag: "absent" },
+      anchorVerified: false,
+      hasLocator: false,
+      premises: [],
+      premiseGroups: [[d1.claimId, d2.claimId], [d3.claimId]],
+      statement: "C4 = (C1 AND C2) OR C3.",
+    });
+
+    const bundleDnf = buildEigeniusPromotionBundle(
+      store.getWorkspaceSnapshot(wsDnf.id)!,
+      { includeInferred: true, ontologyMode: "prov" }
+    );
+    const dnfIncluded = new Set(
+      bundleDnf.manifest
+        .filter(m => m.targetType === "claim")
+        .map(m => Number(m.targetId))
+    );
+    assert.equal(dnfIncluded.has(d1.claimId), true);
+    assert.equal(dnfIncluded.has(d2.claimId), false);
+    assert.equal(dnfIncluded.has(d3.claimId), true);
+    assert.equal(dnfIncluded.has(d4.claimId), true);
+
+    const d4Res = bundleDnf.eigonJson.find(
+      r => r["urn:eigenius:core:short_name"] === "C4"
+    );
+    assert.ok(d4Res);
+    assert.match(String(d4Res["urn:eigenius:prov:had_primary_source"]), /:claim:c3$/);
+  } finally {
+    store.close();
+  }
+});

@@ -774,12 +774,48 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
 
           const ws = store.getWorkspace(wsId);
           const hasSupersede = rawClaims.some(
-            item => parseIndex(item.supersedes, "C") !== null
+            item =>
+              item.supersedes !== undefined &&
+              item.supersedes !== null &&
+              String(item.supersedes).trim() !== ""
           );
           if (hasSupersede && ws && (ws.repairMode === "strict" || ws.maxRepairRounds <= 0)) {
             return fail(
               "Superseding claim repairs are forbidden in Strict Audit mode (maxRepairRounds = 0)."
             );
+          }
+
+          if (hasSupersede) {
+            const currentLedger = store.getLedger(wsId);
+            const supersededInBatch = new Set<number>();
+            for (const item of rawClaims) {
+              if (
+                item.supersedes === undefined ||
+                item.supersedes === null ||
+                String(item.supersedes).trim() === ""
+              ) {
+                continue;
+              }
+              const oldIdx = parseIndex(item.supersedes, "C");
+              if (oldIdx === null || oldIdx < 0 || oldIdx >= currentLedger.claims.length) {
+                return fail(
+                  `Cannot supersede non-existent claim: ${String(item.supersedes)}`
+                );
+              }
+              const existing = currentLedger.claims[oldIdx];
+              if (existing.supersededBy.tag === "present") {
+                const replacementLabel = `C${existing.supersededBy.id + 1}`;
+                return fail(
+                  `Claim C${oldIdx + 1} was already superseded by ${replacementLabel}; supersede ${replacementLabel} instead.`
+                );
+              }
+              if (supersededInBatch.has(oldIdx)) {
+                return fail(
+                  `Claim C${oldIdx + 1} cannot be superseded more than once in the same batch.`
+                );
+              }
+              supersededInBatch.add(oldIdx);
+            }
           }
 
           const localMap = new Map<string, number>();

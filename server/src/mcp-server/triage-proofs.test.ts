@@ -244,3 +244,113 @@ test("buildEigeniusPromotionBundle excludes disputed claims even when annotated 
     store.close();
   }
 });
+
+test("charmdec_submit_claims rejects stale, duplicate, and non-existent supersession targets", async () => {
+  const { store, client, cleanup } = await setupMcpTest();
+  try {
+    const ws = store.createWorkspace("Stale Supersede Test", { repairMode: "assisted" });
+    store.recordEvidence(ws.id, {
+      toolClass: "observation",
+      status: "valid",
+      derivedFrom: [],
+      toolName: "medik__query",
+      args: {},
+      contentText: '{"key":1}',
+    });
+    store.assertClaim(ws.id, {
+      claimedKind: "observed",
+      evidenceId: { tag: "present", id: 0 },
+      anchorVerified: true,
+      hasLocator: true,
+      premises: [],
+      statement: "Initial C1",
+    });
+
+    // First supersession of C1 -> succeeds (creates C2)
+    const first = await client.callTool({
+      name: "charmdec_submit_claims",
+      arguments: {
+        workspaceId: ws.id,
+        claims: [
+          {
+            kind: "observed",
+            statement: "Replacement C2",
+            evidenceId: "E1",
+            anchor: { type: "whole" },
+            supersedes: "C1",
+          },
+        ],
+      },
+    });
+    assert.notEqual(first.isError, true);
+    assert.equal(store.getLedger(ws.id).claims.length, 2);
+
+    // Repeating supersedes: "C1" must fail explicitly and NOT create an unlinked C3
+    const stale = await client.callTool({
+      name: "charmdec_submit_claims",
+      arguments: {
+        workspaceId: ws.id,
+        claims: [
+          {
+            kind: "observed",
+            statement: "Stale re-supersession of C1",
+            evidenceId: "E1",
+            anchor: { type: "whole" },
+            supersedes: "C1",
+          },
+        ],
+      },
+    });
+    assert.equal(stale.isError, true);
+    const staleText = (stale.content as Array<{ text?: string }>)[0]?.text || "";
+    assert.match(staleText, /already superseded by C2/i);
+    assert.equal(store.getLedger(ws.id).claims.length, 2);
+
+    // Non-existent supersession target must also fail
+    const missing = await client.callTool({
+      name: "charmdec_submit_claims",
+      arguments: {
+        workspaceId: ws.id,
+        claims: [
+          {
+            kind: "observed",
+            statement: "Supersede missing C99",
+            evidenceId: "E1",
+            anchor: { type: "whole" },
+            supersedes: "C99",
+          },
+        ],
+      },
+    });
+    assert.equal(missing.isError, true);
+    assert.equal(store.getLedger(ws.id).claims.length, 2);
+
+    // Two claims in the same batch targeting the same active C2 must fail atomically
+    const dupBatch = await client.callTool({
+      name: "charmdec_submit_claims",
+      arguments: {
+        workspaceId: ws.id,
+        claims: [
+          {
+            kind: "observed",
+            statement: "First replacement for C2",
+            evidenceId: "E1",
+            anchor: { type: "whole" },
+            supersedes: "C2",
+          },
+          {
+            kind: "observed",
+            statement: "Second replacement for C2",
+            evidenceId: "E1",
+            anchor: { type: "whole" },
+            supersedes: "C2",
+          },
+        ],
+      },
+    });
+    assert.equal(dupBatch.isError, true);
+    assert.equal(store.getLedger(ws.id).claims.length, 2);
+  } finally {
+    await cleanup();
+  }
+});
