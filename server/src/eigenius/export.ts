@@ -119,15 +119,26 @@ export function buildEigeniusPromotionBundle(
   const evById = new Map<number, HydratedEvidence>();
   for (const e of snapshot.evidence) evById.set(e.id, e);
 
-  // Identify open disputed targets
+  // Identify open disputed targets (accept both 0-based numeric indices and 1-based "C#" / "E#" labels)
+  const parseTargetIndex = (raw: string, prefix: "C" | "E"): number | null => {
+    const trimmed = String(raw ?? "").trim();
+    if (/^\d+$/.test(trimmed)) return Number(trimmed);
+    const m = trimmed.match(new RegExp(`^${prefix}(\\d+)$`, "i"));
+    if (m) return Math.max(0, Number(m[1]) - 1);
+    return null;
+  };
   const disputedClaimIds = new Set<number>();
   const disputedEvIds = new Set<number>();
   for (const ann of snapshot.annotations || []) {
     if (ann.status !== "open" || ann.stance !== "disputed") continue;
-    const num = Number(ann.targetId);
-    if (!Number.isInteger(num)) continue;
-    if (ann.targetType === "claim") disputedClaimIds.add(num);
-    if (ann.targetType === "evidence") disputedEvIds.add(num);
+    if (ann.targetType === "claim") {
+      const idx = parseTargetIndex(ann.targetId, "C");
+      if (idx !== null) disputedClaimIds.add(idx);
+    }
+    if (ann.targetType === "evidence") {
+      const idx = parseTargetIndex(ann.targetId, "E");
+      if (idx !== null) disputedEvIds.add(idx);
+    }
   }
 
   const excluded: ExcludedPromotionItem[] = [];
@@ -139,47 +150,48 @@ export function buildEigeniusPromotionBundle(
         .filter((c): c is HydratedClaim => c !== undefined)
     : snapshot.claims.filter(c => c.status !== "superseded");
 
-  for (const c of candidateClaims) {
+  const getExclusionReason = (c: HydratedClaim): string | null => {
     if (c.status === "retracted" || c.status === "superseded") {
-      excluded.push({ label: c.label, reason: `claim status is ${c.status}` });
-      continue;
+      return `claim status is ${c.status}`;
     }
     if (
       c.status === "rejected" ||
       c.status === "premise_failed" ||
       c.status === "unverified"
     ) {
-      excluded.push({ label: c.label, reason: `claim status is ${c.status}` });
-      continue;
+      return `claim status is ${c.status}`;
     }
     if (c.status === "inferred" && !opts.includeInferred && !opts.claimIds) {
-      excluded.push({
-        label: c.label,
-        reason: "inferred claim excluded by default (pass includeInferred: true to include)",
-      });
-      continue;
+      return "inferred claim excluded by default (pass includeInferred: true to include)";
     }
     if (disputedClaimIds.has(c.id) && !opts.includeDisputed) {
-      excluded.push({
-        label: c.label,
-        reason: "has open disputed reviewer annotation",
-      });
+      return "has open disputed reviewer annotation";
+    }
+    return null;
+  };
+
+  for (const c of candidateClaims) {
+    const reason = getExclusionReason(c);
+    if (reason) {
+      excluded.push({ label: c.label, reason });
       continue;
     }
     selectedClaimIds.add(c.id);
   }
 
-  // Pull transitive premise claims
+  // Pull transitive premise claims only if they are also eligible (not broken, excluded inferred, or disputed)
   const claimQueue = [...selectedClaimIds];
   while (claimQueue.length > 0) {
     const cid = claimQueue.shift()!;
     const c = claimsById.get(cid);
     if (!c) continue;
     for (const pid of c.premises) {
-      if (!selectedClaimIds.has(pid) && claimsById.has(pid)) {
-        selectedClaimIds.add(pid);
-        claimQueue.push(pid);
-      }
+      if (selectedClaimIds.has(pid)) continue;
+      const premise = claimsById.get(pid);
+      if (!premise) continue;
+      if (getExclusionReason(premise) !== null) continue;
+      selectedClaimIds.add(pid);
+      claimQueue.push(pid);
     }
   }
 
