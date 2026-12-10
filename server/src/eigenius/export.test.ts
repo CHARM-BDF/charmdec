@@ -395,6 +395,79 @@ test("buildEigeniusPromotionBundle excludes claims whose only premise path is di
       claimIds: [c5.claimId],
     });
     assert.equal(bundle3.summary.includedClaims, 1);
+
+    // C4 = (C1 AND C2) OR C3 with C2 disputed and C1 independently included:
+    // C4 must cite its eligible support C3, NOT C1 from the broken [C1, C2] group.
+    const wsDnf = store.createWorkspace("DNF Eligible Primary Source");
+    const evDnf = store.recordEvidence(wsDnf.id, {
+      toolClass: "observation",
+      status: "valid",
+      derivedFrom: [],
+      toolName: "medik__query",
+      args: {},
+      contentText: "Evidence for DNF test.",
+      runtime: "mcp",
+    });
+    const d1 = store.assertClaim(wsDnf.id, {
+      claimedKind: "observed",
+      evidenceId: { tag: "present", id: evDnf.evidenceId },
+      anchorVerified: true,
+      hasLocator: false,
+      premises: [],
+      statement: "Undisputed C1.",
+    });
+    const d2 = store.assertClaim(wsDnf.id, {
+      claimedKind: "observed",
+      evidenceId: { tag: "present", id: evDnf.evidenceId },
+      anchorVerified: true,
+      hasLocator: false,
+      premises: [],
+      statement: "Disputed C2.",
+    });
+    store.addAnnotation({
+      workspaceId: wsDnf.id,
+      targetType: "claim",
+      targetId: "C2",
+      stance: "disputed",
+      body: "C2 is disputed.",
+    });
+    const d3 = store.assertClaim(wsDnf.id, {
+      claimedKind: "observed",
+      evidenceId: { tag: "present", id: evDnf.evidenceId },
+      anchorVerified: true,
+      hasLocator: false,
+      premises: [],
+      statement: "Undisputed C3.",
+    });
+    const d4 = store.assertClaim(wsDnf.id, {
+      claimedKind: "marked",
+      evidenceId: { tag: "absent" },
+      anchorVerified: false,
+      hasLocator: false,
+      premises: [],
+      premiseGroups: [[d1.claimId, d2.claimId], [d3.claimId]],
+      statement: "C4 = (C1 AND C2) OR C3.",
+    });
+
+    const bundleDnf = buildEigeniusPromotionBundle(
+      store.getWorkspaceSnapshot(wsDnf.id)!,
+      { includeInferred: true, ontologyMode: "prov" }
+    );
+    const dnfIncluded = new Set(
+      bundleDnf.manifest
+        .filter(m => m.targetType === "claim")
+        .map(m => Number(m.targetId))
+    );
+    assert.equal(dnfIncluded.has(d1.claimId), true);
+    assert.equal(dnfIncluded.has(d2.claimId), false);
+    assert.equal(dnfIncluded.has(d3.claimId), true);
+    assert.equal(dnfIncluded.has(d4.claimId), true);
+
+    const d4Res = bundleDnf.eigonJson.find(
+      r => r["urn:eigenius:core:short_name"] === "C4"
+    );
+    assert.ok(d4Res);
+    assert.match(String(d4Res["urn:eigenius:prov:had_primary_source"]), /:claim:c3$/);
   } finally {
     store.close();
   }

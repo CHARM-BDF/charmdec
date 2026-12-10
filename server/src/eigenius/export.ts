@@ -187,6 +187,7 @@ export function buildEigeniusPromotionBundle(
   };
 
   const eligibilityMemo = new Map<number, string | null>();
+  const eligibleGroupByClaim = new Map<number, number[]>();
   const visiting = new Set<number>();
 
   const getExclusionReason = (cid: number): string | null => {
@@ -230,6 +231,7 @@ export function buildEigeniusPromotionBundle(
       }
       if (groupOk) {
         hasEligibleGroup = true;
+        eligibleGroupByClaim.set(cid, grp);
         break;
       }
     }
@@ -476,7 +478,10 @@ export function buildEigeniusPromotionBundle(
         claimRes["urn:eigenius:prov:had_primary_source"] =
           `${ns}:evidence:e${c.evidenceId.id + 1}`;
       } else {
-        const primaryPremise = c.premises.find(pid => selectedClaimIds.has(pid));
+        const eligibleGroup = eligibleGroupByClaim.get(c.id);
+        const primaryPremise = eligibleGroup?.find(pid =>
+          selectedClaimIds.has(pid)
+        );
         if (primaryPremise !== undefined) {
           claimRes["urn:eigenius:prov:had_primary_source"] =
             `${ns}:claim:c${primaryPremise + 1}`;

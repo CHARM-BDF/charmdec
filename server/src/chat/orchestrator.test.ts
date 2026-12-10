@@ -395,3 +395,80 @@ test("ChatOrchestrator refuses to execute tools blocked by blockedTools or block
     store.close();
   }
 });
+
+test("ChatOrchestrator rejects stale supersession of an already-superseded claim", async () => {
+  const store = new SqliteLedgerStore(":memory:");
+  try {
+    const ws = store.createWorkspace("Stale Supersede Chat", { repairMode: "assisted" });
+    store.recordEvidence(ws.id, {
+      toolClass: "observation",
+      status: "valid",
+      derivedFrom: [],
+      toolName: "variant__lookup",
+      args: {},
+      contentText: '{"protein":"p.Leu44Pro"}',
+    });
+    store.assertClaim(ws.id, {
+      claimedKind: "observed",
+      evidenceId: { tag: "present", id: 0 },
+      anchorVerified: false,
+      hasLocator: false,
+      premises: [],
+      statement: "C1 bad anchor",
+    });
+    store.supersedeClaim(ws.id, {
+      oldClaimId: 0,
+      claimedKind: "observed",
+      evidenceId: { tag: "present", id: 0 },
+      anchorVerified: true,
+      hasLocator: false,
+      premises: [],
+      statement: "C2 replaces C1",
+    });
+
+    const orch = new ChatOrchestrator(store, createMockExecutor());
+    const provider = createScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          toolCall: {
+            id: "s1",
+            name: "submit_claims",
+            arguments: {
+              claims: [
+                {
+                  kind: "observed",
+                  supersedes: "C1",
+                  statement: "Stale re-supersede of C1",
+                  evidenceId: "E1",
+                  anchor: { type: "whole" },
+                },
+              ],
+            },
+          },
+        },
+        { type: "done" },
+      ],
+      [{ type: "delta", content: "Done." }, { type: "done" }],
+    ]);
+
+    const events: SSEEvent[] = [];
+    for await (const ev of orch.runTurn({
+      workspaceId: ws.id,
+      userMessage: "Retry C1",
+      provider,
+      mcpTools: [],
+    })) {
+      events.push(ev);
+    }
+
+    assert.equal(store.getLedger(ws.id).claims.length, 2);
+    const errRes = events.find(
+      e => e.event === "tool_result" && e.data.toolCallId === "s1"
+    );
+    assert.equal(errRes?.data.isError, true);
+    assert.match(String(errRes?.data.result || ""), /already superseded by C2/i);
+  } finally {
+    store.close();
+  }
+});
