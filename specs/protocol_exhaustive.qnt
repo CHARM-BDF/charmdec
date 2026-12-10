@@ -186,6 +186,7 @@ module protocol_exhaustive {
   val Safety: bool = and {
     evidenceIdsWellFormed(ledger.evidence),
     claimIdsWellFormed(ledger.claims),
+    supersedeLinksSymmetric(ledger.claims),
     ledger.evidence.indices().forall(i =>
       isEvidenceHealthy(ledger.evidence[i]) implies
         allDerivedInputsHealthy(ledger.evidence, ledger.evidence[i].derivedFrom, i)
@@ -204,7 +205,8 @@ module protocol_exhaustive {
           implies (evidenceUsable(ledger.evidence, c.evidenceId) and
                    ledger.evidence[OptId_id(c.evidenceId)].toolClass != "compute" and c.anchorVerified),
         (c.effectiveKind == "derived" and c.status == "certified")
-          implies (evidenceUsable(ledger.evidence, c.evidenceId) and c.anchorVerified),
+          implies (evidenceUsable(ledger.evidence, c.evidenceId) and
+                   ledger.evidence[OptId_id(c.evidenceId)].toolClass == "compute" and c.anchorVerified),
         (c.status == "certified" or c.status == "inferred") implies (
           allPremiseGroupsWellFormed(c.premiseGroups, i, ledger.claims.length()) and
           (c.premiseGroups.length() == 0 or hasHealthyPremiseGroup(ledger.claims, c.premiseGroups, i))

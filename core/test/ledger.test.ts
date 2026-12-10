@@ -263,3 +263,70 @@ test("disjunctive premiseGroups (DNF): survival under partial retraction, minima
   assert.equal(afterC2.claims[4].status, "premise_failed");
   assert.deepEqual(previewRetractClaimImpact(l, 2), [4]);
 });
+
+test("issue #5: derived claims backed by non-compute evidence are capped at inferred (and require >=1 premise)", () => {
+  let l = emptyLedger();
+  l = recordEvidence(l, "observation", "valid", []); // E0
+  l = recordEvidence(l, "literature", "valid", []); // E1
+  l = recordEvidence(l, "unclassified", "valid", []); // E2
+  l = recordEvidence(l, "compute", "valid", [0]); // E3
+
+  // C0: certified observed (usable premise)
+  l = assertClaim(l, "observed", { tag: "present", id: 0 }, true, false, []);
+  assert.equal(l.claims[0].status, "certified");
+
+  // C1–C3: derived citing non-compute evidence with 0 premises -> MUST be rejected (not certified!)
+  l = assertClaim(l, "derived", { tag: "present", id: 0 }, true, false, []); // observation
+  l = assertClaim(l, "derived", { tag: "present", id: 1 }, true, false, []); // literature
+  l = assertClaim(l, "derived", { tag: "present", id: 2 }, true, false, []); // unclassified
+  assert.equal(l.claims[1].status, "rejected");
+  assert.equal(l.claims[2].status, "rejected");
+  assert.equal(l.claims[3].status, "rejected");
+
+  // C4–C6: derived citing non-compute evidence with certified premise C0 and verified anchor -> capped at inferred
+  l = assertClaim(l, "derived", { tag: "present", id: 0 }, true, false, [[0]]);
+  l = assertClaim(l, "derived", { tag: "present", id: 1 }, true, false, [[0]]);
+  l = assertClaim(l, "derived", { tag: "present", id: 2 }, true, false, [[0]]);
+  assert.equal(l.claims[4].status, "inferred");
+  assert.equal(l.claims[5].status, "inferred");
+  assert.equal(l.claims[6].status, "inferred");
+
+  // C7: derived citing non-compute evidence with premise C0 but failed anchor -> unverified
+  l = assertClaim(l, "derived", { tag: "present", id: 0 }, false, false, [[0]]);
+  assert.equal(l.claims[7].status, "unverified");
+
+  // C8: derived citing compute evidence with verified anchor -> certified
+  l = assertClaim(l, "derived", { tag: "present", id: 3 }, true, false, [[0]]);
+  assert.equal(l.claims[8].status, "certified");
+});
+
+test("issue #6: supersedeClaim preserves link symmetry when old claim is already superseded or out of range", () => {
+  let l = emptyLedger();
+  l = recordEvidence(l, "observation", "valid", []); // E0
+
+  // C0 -> superseded by C1
+  l = assertClaim(l, "observed", { tag: "present", id: 0 }, false, false, []);
+  l = supersedeClaim(l, 0, "observed", { tag: "present", id: 0 }, true, false, []);
+  assert.deepEqual(l.claims[0].supersededBy, { tag: "present", id: 1 });
+  assert.deepEqual(l.claims[1].supersedes, { tag: "present", id: 0 });
+  assert.equal(l.claims[0].status, "superseded");
+  assert.equal(l.claims[1].status, "certified");
+
+  // Re-superseding already-superseded C0 with C2 must NOT fork the audit chain
+  l = supersedeClaim(l, 0, "observed", { tag: "present", id: 0 }, true, false, []);
+  assert.deepEqual(l.claims[0].supersededBy, { tag: "present", id: 1 });
+  assert.deepEqual(l.claims[1].supersedes, { tag: "present", id: 0 });
+  assert.deepEqual(l.claims[2].supersedes, { tag: "absent" });
+  assert.deepEqual(l.claims[2].supersededBy, { tag: "absent" });
+
+  // Superseding the current tip C1 with C3 links symmetrically
+  l = supersedeClaim(l, 1, "observed", { tag: "present", id: 0 }, true, false, []);
+  assert.deepEqual(l.claims[1].supersededBy, { tag: "present", id: 3 });
+  assert.deepEqual(l.claims[3].supersedes, { tag: "present", id: 1 });
+  assert.equal(l.claims[1].status, "superseded");
+  assert.equal(l.claims[3].status, "certified");
+
+  // Out-of-range oldClaimId also keeps links absent and symmetric
+  l = supersedeClaim(l, 99, "observed", { tag: "present", id: 0 }, true, false, []);
+  assert.deepEqual(l.claims[4].supersedes, { tag: "absent" });
+});
