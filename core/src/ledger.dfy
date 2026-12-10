@@ -138,6 +138,119 @@ lemma claimIdsWellFormed_ensures(claims: seq<ClaimRecord>)
   claimIdsFrom_ensures(claims, 0);
 }
 
+function isOptId(opt: OptId, target: int): bool
+{
+  (opt.present? && (opt.id == target))
+}
+
+lemma isOptId_ensures(opt: OptId, target: int)
+  ensures (isOptId(opt, target) == (opt.present? && (opt.id == target)))
+{
+}
+
+function claimSupersedeLinkOk(claims: seq<ClaimRecord>, i: int): bool
+  requires (0 <= i)
+  requires (i < |claims|)
+{
+  var c := claims[i];
+  var fwdOk := (c.supersededBy.absent? || (((i < c.supersededBy.id) && (c.supersededBy.id < |claims|)) && isOptId(claims[c.supersededBy.id].supersedes, i)));
+  var bwdOk := (c.supersedes.absent? || (((0 <= c.supersedes.id) && (c.supersedes.id < i)) && isOptId(claims[c.supersedes.id].supersededBy, i)));
+  (fwdOk && bwdOk)
+}
+
+lemma claimSupersedeLinkOk_ensures(claims: seq<ClaimRecord>, i: int)
+  requires (0 <= i)
+  requires (i < |claims|)
+  ensures (claimSupersedeLinkOk(claims, i) == ((claims[i].supersededBy.present? ==> ((((i < claims[i].supersededBy.id) && (claims[i].supersededBy.id < |claims|)) && claims[claims[i].supersededBy.id].supersedes.present?) && (claims[claims[i].supersededBy.id].supersedes.id == i))) && (claims[i].supersedes.present? ==> ((((0 <= claims[i].supersedes.id) && (claims[i].supersedes.id < i)) && claims[claims[i].supersedes.id].supersededBy.present?) && (claims[claims[i].supersedes.id].supersededBy.id == i)))))
+{
+}
+
+function supersedeLinksSymmetricFrom(claims: seq<ClaimRecord>, idx: int): bool
+  requires (0 <= idx)
+  requires (idx <= |claims|)
+  decreases (|claims| - idx)
+{
+  ((idx == |claims|) || (claimSupersedeLinkOk(claims, idx) && supersedeLinksSymmetricFrom(claims, (idx + 1))))
+}
+
+lemma supersedeLinksSymmetricFrom_ensures(claims: seq<ClaimRecord>, idx: int)
+  requires (0 <= idx)
+  requires (idx <= |claims|)
+  ensures (supersedeLinksSymmetricFrom(claims, idx) == forall i: int :: ((idx <= i) ==> (i < |claims|) ==> claimSupersedeLinkOk(claims, i)))
+  decreases |claims| - idx
+{
+  if idx < |claims| {
+    supersedeLinksSymmetricFrom_ensures(claims, idx + 1);
+  }
+}
+
+function supersedeLinksSymmetric(claims: seq<ClaimRecord>): bool
+{
+  supersedeLinksSymmetricFrom(claims, 0)
+}
+
+lemma supersedeLinksSymmetric_ensures(claims: seq<ClaimRecord>)
+  ensures (supersedeLinksSymmetric(claims) == forall i: int :: ((0 <= i) ==> (i < |claims|) ==> claimSupersedeLinkOk(claims, i)))
+{
+  supersedeLinksSymmetricFrom_ensures(claims, 0);
+}
+
+lemma supersedeLinksSymmetric_sameLinks(a: seq<ClaimRecord>, b: seq<ClaimRecord>)
+  requires |a| == |b|
+  requires supersedeLinksSymmetric(a)
+  requires forall k: int :: 0 <= k < |a| ==> b[k].supersedes == a[k].supersedes && b[k].supersededBy == a[k].supersededBy
+  ensures supersedeLinksSymmetric(b)
+{
+  supersedeLinksSymmetric_ensures(a);
+  supersedeLinksSymmetric_ensures(b);
+  forall i: int | 0 <= i < |b|
+    ensures claimSupersedeLinkOk(b, i)
+  {
+    assert claimSupersedeLinkOk(a, i);
+  }
+}
+
+lemma supersedeLinksSymmetric_appendUnlinked(a: seq<ClaimRecord>, b: seq<ClaimRecord>)
+  requires |b| == |a| + 1
+  requires supersedeLinksSymmetric(a)
+  requires forall k: int :: 0 <= k < |a| ==> b[k].supersedes == a[k].supersedes && b[k].supersededBy == a[k].supersededBy
+  requires b[|a|].supersedes.absent? && b[|a|].supersededBy.absent?
+  ensures supersedeLinksSymmetric(b)
+{
+  supersedeLinksSymmetric_ensures(a);
+  supersedeLinksSymmetric_ensures(b);
+  forall i: int | 0 <= i < |b|
+    ensures claimSupersedeLinkOk(b, i)
+  {
+    if i < |a| {
+      assert claimSupersedeLinkOk(a, i);
+    }
+  }
+}
+
+lemma supersedeLinksSymmetric_supersede(a: seq<ClaimRecord>, b: seq<ClaimRecord>, oldId: int)
+  requires |b| == |a| + 1
+  requires 0 <= oldId < |a|
+  requires a[oldId].supersededBy.absent?
+  requires supersedeLinksSymmetric(a)
+  requires forall k: int :: 0 <= k < |a| ==> b[k].supersedes == a[k].supersedes
+  requires forall k: int :: 0 <= k < |a| && k != oldId ==> b[k].supersededBy == a[k].supersededBy
+  requires b[oldId].supersededBy.present? && b[oldId].supersededBy.id == |a|
+  requires b[|a|].supersedes.present? && b[|a|].supersedes.id == oldId
+  requires b[|a|].supersededBy.absent?
+  ensures supersedeLinksSymmetric(b)
+{
+  supersedeLinksSymmetric_ensures(a);
+  supersedeLinksSymmetric_ensures(b);
+  forall i: int | 0 <= i < |b|
+    ensures claimSupersedeLinkOk(b, i)
+  {
+    if i < |a| {
+      assert claimSupersedeLinkOk(a, i);
+    }
+  }
+}
+
 function allDerivedInputsHealthy(evidence: seq<EvidenceRecord>, derivedFrom: seq<int>, selfId: int): bool
   decreases |derivedFrom|
 {
@@ -385,10 +498,19 @@ function computeLocalStatus(effectiveKind: ClaimKind, evidence: seq<EvidenceReco
                 if !(evidenceUsable(evidence, evidenceId)) then
                   ClaimStatus.rejected
                 else
-                  if !(anchorVerified) then
-                    ClaimStatus.unverified
+                  if (!evidence[i_evidenceId_id].toolClass.compute?) then
+                    if (premisesLen == 0) then
+                      ClaimStatus.rejected
+                    else
+                      if !(anchorVerified) then
+                        ClaimStatus.unverified
+                      else
+                        ClaimStatus.inferred
                   else
-                    ClaimStatus.certified
+                    if !(anchorVerified) then
+                      ClaimStatus.unverified
+                    else
+                      ClaimStatus.certified
             }
           else
             if (premisesLen == 0) then
@@ -416,8 +538,11 @@ lemma computeLocalStatus_ensures(effectiveKind: ClaimKind, evidence: seq<Evidenc
   ensures (!(isSuperseded) ==> !(retracted) ==> effectiveKind.derived? ==> evidenceId.absent? ==> (premisesLen == 0) ==> computeLocalStatus(effectiveKind, evidence, evidenceId, anchorVerified, premisesLen, retracted, isSuperseded).rejected?)
   ensures (!(isSuperseded) ==> !(retracted) ==> effectiveKind.derived? ==> evidenceId.absent? ==> (premisesLen > 0) ==> computeLocalStatus(effectiveKind, evidence, evidenceId, anchorVerified, premisesLen, retracted, isSuperseded).inferred?)
   ensures (!(isSuperseded) ==> !(retracted) ==> effectiveKind.derived? ==> evidenceId.present? ==> !(evidenceUsable(evidence, evidenceId)) ==> computeLocalStatus(effectiveKind, evidence, evidenceId, anchorVerified, premisesLen, retracted, isSuperseded).rejected?)
-  ensures (!(isSuperseded) ==> !(retracted) ==> effectiveKind.derived? ==> evidenceId.present? ==> evidenceUsable(evidence, evidenceId) ==> !(anchorVerified) ==> computeLocalStatus(effectiveKind, evidence, evidenceId, anchorVerified, premisesLen, retracted, isSuperseded).unverified?)
-  ensures (!(isSuperseded) ==> !(retracted) ==> effectiveKind.derived? ==> evidenceId.present? ==> evidenceUsable(evidence, evidenceId) ==> anchorVerified ==> computeLocalStatus(effectiveKind, evidence, evidenceId, anchorVerified, premisesLen, retracted, isSuperseded).certified?)
+  ensures (!(isSuperseded) ==> !(retracted) ==> effectiveKind.derived? ==> evidenceId.present? ==> evidenceUsable(evidence, evidenceId) ==> (!evidence[evidenceId.id].toolClass.compute?) ==> (premisesLen == 0) ==> computeLocalStatus(effectiveKind, evidence, evidenceId, anchorVerified, premisesLen, retracted, isSuperseded).rejected?)
+  ensures (!(isSuperseded) ==> !(retracted) ==> effectiveKind.derived? ==> evidenceId.present? ==> evidenceUsable(evidence, evidenceId) ==> (!evidence[evidenceId.id].toolClass.compute?) ==> (premisesLen > 0) ==> !(anchorVerified) ==> computeLocalStatus(effectiveKind, evidence, evidenceId, anchorVerified, premisesLen, retracted, isSuperseded).unverified?)
+  ensures (!(isSuperseded) ==> !(retracted) ==> effectiveKind.derived? ==> evidenceId.present? ==> evidenceUsable(evidence, evidenceId) ==> (!evidence[evidenceId.id].toolClass.compute?) ==> (premisesLen > 0) ==> anchorVerified ==> computeLocalStatus(effectiveKind, evidence, evidenceId, anchorVerified, premisesLen, retracted, isSuperseded).inferred?)
+  ensures (!(isSuperseded) ==> !(retracted) ==> effectiveKind.derived? ==> evidenceId.present? ==> evidenceUsable(evidence, evidenceId) ==> evidence[evidenceId.id].toolClass.compute? ==> !(anchorVerified) ==> computeLocalStatus(effectiveKind, evidence, evidenceId, anchorVerified, premisesLen, retracted, isSuperseded).unverified?)
+  ensures (!(isSuperseded) ==> !(retracted) ==> effectiveKind.derived? ==> evidenceId.present? ==> evidenceUsable(evidence, evidenceId) ==> evidence[evidenceId.id].toolClass.compute? ==> anchorVerified ==> computeLocalStatus(effectiveKind, evidence, evidenceId, anchorVerified, premisesLen, retracted, isSuperseded).certified?)
 {
 }
 
@@ -461,6 +586,7 @@ function emptyLedger(): Ledger
 lemma emptyLedger_ensures()
   ensures (|emptyLedger().evidence| == 0)
   ensures (|emptyLedger().claims| == 0)
+  ensures supersedeLinksSymmetric(emptyLedger().claims)
 {
 }
 
@@ -542,10 +668,12 @@ method recomputeClaims(evidence: seq<EvidenceRecord>, claims: seq<ClaimRecord>) 
   ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> (res[i].claimedKind == claims[i].claimedKind))
   ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> (res[i].evidenceId == claims[i].evidenceId))
   ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> (res[i].premiseGroups == claims[i].premiseGroups))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> (res[i].supersedes == claims[i].supersedes))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> (res[i].supersededBy == claims[i].supersededBy))
   ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> res[i].effectiveKind.marked? ==> (!res[i].status.certified?))
   ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> res[i].status.certified? ==> res[i].effectiveKind.observed? ==> ((evidenceUsable(evidence, res[i].evidenceId) && evidence[res[i].evidenceId.id].toolClass.observation?) && res[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> res[i].status.certified? ==> res[i].effectiveKind.declared? ==> ((evidenceUsable(evidence, res[i].evidenceId) && (!evidence[res[i].evidenceId.id].toolClass.compute?)) && res[i].anchorVerified))
-  ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> res[i].status.certified? ==> res[i].effectiveKind.derived? ==> (evidenceUsable(evidence, res[i].evidenceId) && res[i].anchorVerified))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> res[i].status.certified? ==> res[i].effectiveKind.derived? ==> ((evidenceUsable(evidence, res[i].evidenceId) && evidence[res[i].evidenceId.id].toolClass.compute?) && res[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> (res[i].status.certified? || res[i].status.inferred?) ==> allPremiseGroupsWellFormed(res[i].premiseGroups, i, |res|))
   ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> (res[i].status.certified? || res[i].status.inferred?) ==> (|res[i].premiseGroups| > 0) ==> hasHealthyPremiseGroup(res, res[i].premiseGroups, i))
   ensures forall i: int :: ((0 <= i) ==> (i < |res|) ==> res[i].status.certified? ==> (|res[i].premiseGroups| > 0) ==> hasCertifiedPremiseGroup(res, res[i].premiseGroups, i))
@@ -560,10 +688,12 @@ method recomputeClaims(evidence: seq<EvidenceRecord>, claims: seq<ClaimRecord>) 
     invariant forall k: int :: ((0 <= k) ==> (k < i) ==> (out[k].claimedKind == claims[k].claimedKind))
     invariant forall k: int :: ((0 <= k) ==> (k < i) ==> (out[k].evidenceId == claims[k].evidenceId))
     invariant forall k: int :: ((0 <= k) ==> (k < i) ==> (out[k].premiseGroups == claims[k].premiseGroups))
+    invariant forall k: int :: ((0 <= k) ==> (k < i) ==> (out[k].supersedes == claims[k].supersedes))
+    invariant forall k: int :: ((0 <= k) ==> (k < i) ==> (out[k].supersededBy == claims[k].supersededBy))
     invariant forall k: int :: ((0 <= k) ==> (k < i) ==> out[k].effectiveKind.marked? ==> (!out[k].status.certified?))
     invariant forall k: int :: ((0 <= k) ==> (k < i) ==> out[k].status.certified? ==> out[k].effectiveKind.observed? ==> ((evidenceUsable(evidence, out[k].evidenceId) && evidence[out[k].evidenceId.id].toolClass.observation?) && out[k].anchorVerified))
     invariant forall k: int :: ((0 <= k) ==> (k < i) ==> out[k].status.certified? ==> out[k].effectiveKind.declared? ==> ((evidenceUsable(evidence, out[k].evidenceId) && (!evidence[out[k].evidenceId.id].toolClass.compute?)) && out[k].anchorVerified))
-    invariant forall k: int :: ((0 <= k) ==> (k < i) ==> out[k].status.certified? ==> out[k].effectiveKind.derived? ==> (evidenceUsable(evidence, out[k].evidenceId) && out[k].anchorVerified))
+    invariant forall k: int :: ((0 <= k) ==> (k < i) ==> out[k].status.certified? ==> out[k].effectiveKind.derived? ==> ((evidenceUsable(evidence, out[k].evidenceId) && evidence[out[k].evidenceId.id].toolClass.compute?) && out[k].anchorVerified))
     invariant forall k: int :: ((0 <= k) ==> (k < i) ==> (out[k].status.certified? || out[k].status.inferred?) ==> allPremiseGroupsWellFormed(out[k].premiseGroups, k, i))
     invariant forall k: int :: ((0 <= k) ==> (k < i) ==> (out[k].status.certified? || out[k].status.inferred?) ==> (|out[k].premiseGroups| > 0) ==> hasHealthyPremiseGroup(out, out[k].premiseGroups, k))
     invariant forall k: int :: ((0 <= k) ==> (k < i) ==> out[k].status.certified? ==> (|out[k].premiseGroups| > 0) ==> hasCertifiedPremiseGroup(out, out[k].premiseGroups, k))
@@ -632,15 +762,17 @@ method recomputeClaims(evidence: seq<EvidenceRecord>, claims: seq<ClaimRecord>) 
 method recordEvidence(ledger: Ledger, toolClass: ToolClass, status: EvidenceStatus, derivedFrom: seq<int>) returns (res: Ledger)
   requires forall i: int :: ((0 <= i) ==> (i < |ledger.evidence|) ==> (ledger.evidence[i].id == i))
   requires forall i: int :: ((0 <= i) ==> (i < |ledger.claims|) ==> (ledger.claims[i].id == i))
+  requires supersedeLinksSymmetric(ledger.claims)
   ensures forall i: int :: ((0 <= i) ==> (i < |res.evidence|) ==> (res.evidence[i].id == i))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].id == i))
+  ensures supersedeLinksSymmetric(res.claims)
   ensures (|res.evidence| == (|ledger.evidence| + 1))
   ensures (|res.claims| == |ledger.claims|)
   ensures forall i: int :: ((0 <= i) ==> (i < |res.evidence|) ==> isEvidenceHealthy(res.evidence[i]) ==> forall j: int :: ((0 <= j) ==> (j < |res.evidence[i].derivedFrom|) ==> (((0 <= res.evidence[i].derivedFrom[j]) && (res.evidence[i].derivedFrom[j] < i)) && isEvidenceHealthy(res.evidence[res.evidence[i].derivedFrom[j]]))))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].effectiveKind.marked? ==> (!res.claims[i].status.certified?))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.observed? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.evidence[res.claims[i].evidenceId.id].toolClass.observation?) && res.claims[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.declared? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && (!res.evidence[res.claims[i].evidenceId.id].toolClass.compute?)) && res.claims[i].anchorVerified))
-  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.derived? ==> (evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.claims[i].anchorVerified))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.derived? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.evidence[res.claims[i].evidenceId.id].toolClass.compute?) && res.claims[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> allPremiseGroupsWellFormed(res.claims[i].premiseGroups, i, |res.claims|))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> (|res.claims[i].premiseGroups| > 0) ==> hasHealthyPremiseGroup(res.claims, res.claims[i].premiseGroups, i))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> (|res.claims[i].premiseGroups| > 0) ==> hasCertifiedPremiseGroup(res.claims, res.claims[i].premiseGroups, i))
@@ -650,14 +782,17 @@ method recordEvidence(ledger: Ledger, toolClass: ToolClass, status: EvidenceStat
   var evidence := i_t9;
   var i_t10 := recomputeClaims(evidence, ledger.claims);
   var claims := i_t10;
+  supersedeLinksSymmetric_sameLinks(ledger.claims, claims);
   return Ledger(evidence, claims);
 }
 
 method retractEvidence(ledger: Ledger, evidenceId: int) returns (res: Ledger)
   requires forall i: int :: ((0 <= i) ==> (i < |ledger.evidence|) ==> (ledger.evidence[i].id == i))
   requires forall i: int :: ((0 <= i) ==> (i < |ledger.claims|) ==> (ledger.claims[i].id == i))
+  requires supersedeLinksSymmetric(ledger.claims)
   ensures forall i: int :: ((0 <= i) ==> (i < |res.evidence|) ==> (res.evidence[i].id == i))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].id == i))
+  ensures supersedeLinksSymmetric(res.claims)
   ensures (|res.evidence| == |ledger.evidence|)
   ensures (|res.claims| == |ledger.claims|)
   ensures ((0 <= evidenceId) ==> (evidenceId < |res.evidence|) ==> !(isEvidenceHealthy(res.evidence[evidenceId])))
@@ -665,7 +800,7 @@ method retractEvidence(ledger: Ledger, evidenceId: int) returns (res: Ledger)
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].effectiveKind.marked? ==> (!res.claims[i].status.certified?))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.observed? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.evidence[res.claims[i].evidenceId.id].toolClass.observation?) && res.claims[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.declared? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && (!res.evidence[res.claims[i].evidenceId.id].toolClass.compute?)) && res.claims[i].anchorVerified))
-  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.derived? ==> (evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.claims[i].anchorVerified))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.derived? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.evidence[res.claims[i].evidenceId.id].toolClass.compute?) && res.claims[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> allPremiseGroupsWellFormed(res.claims[i].premiseGroups, i, |res.claims|))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> (|res.claims[i].premiseGroups| > 0) ==> hasHealthyPremiseGroup(res.claims, res.claims[i].premiseGroups, i))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> (|res.claims[i].premiseGroups| > 0) ==> hasCertifiedPremiseGroup(res.claims, res.claims[i].premiseGroups, i))
@@ -692,21 +827,24 @@ method retractEvidence(ledger: Ledger, evidenceId: int) returns (res: Ledger)
   var evidence := i_t11;
   var i_t12 := recomputeClaims(evidence, ledger.claims);
   var claims := i_t12;
+  supersedeLinksSymmetric_sameLinks(ledger.claims, claims);
   return Ledger(evidence, claims);
 }
 
 method assertClaim(ledger: Ledger, claimedKind: ClaimKind, evidenceId: OptId, anchorVerified: bool, hasLocator: bool, premiseGroups: seq<seq<int>>) returns (res: Ledger)
   requires forall i: int :: ((0 <= i) ==> (i < |ledger.evidence|) ==> (ledger.evidence[i].id == i))
   requires forall i: int :: ((0 <= i) ==> (i < |ledger.claims|) ==> (ledger.claims[i].id == i))
+  requires supersedeLinksSymmetric(ledger.claims)
   ensures forall i: int :: ((0 <= i) ==> (i < |res.evidence|) ==> (res.evidence[i].id == i))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].id == i))
+  ensures supersedeLinksSymmetric(res.claims)
   ensures (|res.evidence| == |ledger.evidence|)
   ensures (|res.claims| == (|ledger.claims| + 1))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.evidence|) ==> isEvidenceHealthy(res.evidence[i]) ==> forall j: int :: ((0 <= j) ==> (j < |res.evidence[i].derivedFrom|) ==> (((0 <= res.evidence[i].derivedFrom[j]) && (res.evidence[i].derivedFrom[j] < i)) && isEvidenceHealthy(res.evidence[res.evidence[i].derivedFrom[j]]))))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].effectiveKind.marked? ==> (!res.claims[i].status.certified?))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.observed? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.evidence[res.claims[i].evidenceId.id].toolClass.observation?) && res.claims[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.declared? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && (!res.evidence[res.claims[i].evidenceId.id].toolClass.compute?)) && res.claims[i].anchorVerified))
-  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.derived? ==> (evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.claims[i].anchorVerified))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.derived? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.evidence[res.claims[i].evidenceId.id].toolClass.compute?) && res.claims[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> allPremiseGroupsWellFormed(res.claims[i].premiseGroups, i, |res.claims|))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> (|res.claims[i].premiseGroups| > 0) ==> hasHealthyPremiseGroup(res.claims, res.claims[i].premiseGroups, i))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> (|res.claims[i].premiseGroups| > 0) ==> hasCertifiedPremiseGroup(res.claims, res.claims[i].premiseGroups, i))
@@ -716,27 +854,30 @@ method assertClaim(ledger: Ledger, claimedKind: ClaimKind, evidenceId: OptId, an
   var evidence := i_t13;
   var i_t14 := recomputeClaims(evidence, (ledger.claims + [nextClaim]));
   var claims := i_t14;
+  supersedeLinksSymmetric_appendUnlinked(ledger.claims, claims);
   return Ledger(evidence, claims);
 }
 
 method supersedeClaim(ledger: Ledger, oldClaimId: int, claimedKind: ClaimKind, evidenceId: OptId, anchorVerified: bool, hasLocator: bool, premiseGroups: seq<seq<int>>) returns (res: Ledger)
   requires forall i: int :: ((0 <= i) ==> (i < |ledger.evidence|) ==> (ledger.evidence[i].id == i))
   requires forall i: int :: ((0 <= i) ==> (i < |ledger.claims|) ==> (ledger.claims[i].id == i))
+  requires supersedeLinksSymmetric(ledger.claims)
   ensures forall i: int :: ((0 <= i) ==> (i < |res.evidence|) ==> (res.evidence[i].id == i))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].id == i))
+  ensures supersedeLinksSymmetric(res.claims)
   ensures (|res.evidence| == |ledger.evidence|)
   ensures (|res.claims| == (|ledger.claims| + 1))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.evidence|) ==> isEvidenceHealthy(res.evidence[i]) ==> forall j: int :: ((0 <= j) ==> (j < |res.evidence[i].derivedFrom|) ==> (((0 <= res.evidence[i].derivedFrom[j]) && (res.evidence[i].derivedFrom[j] < i)) && isEvidenceHealthy(res.evidence[res.evidence[i].derivedFrom[j]]))))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].effectiveKind.marked? ==> (!res.claims[i].status.certified?))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.observed? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.evidence[res.claims[i].evidenceId.id].toolClass.observation?) && res.claims[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.declared? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && (!res.evidence[res.claims[i].evidenceId.id].toolClass.compute?)) && res.claims[i].anchorVerified))
-  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.derived? ==> (evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.claims[i].anchorVerified))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.derived? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.evidence[res.claims[i].evidenceId.id].toolClass.compute?) && res.claims[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> allPremiseGroupsWellFormed(res.claims[i].premiseGroups, i, |res.claims|))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> (|res.claims[i].premiseGroups| > 0) ==> hasHealthyPremiseGroup(res.claims, res.claims[i].premiseGroups, i))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> (|res.claims[i].premiseGroups| > 0) ==> hasCertifiedPremiseGroup(res.claims, res.claims[i].premiseGroups, i))
 {
   var newId := |ledger.claims|;
-  var validOld := ((0 <= oldClaimId) && (oldClaimId < |ledger.claims|));
+  var canSupersede := (((0 <= oldClaimId) && (oldClaimId < |ledger.claims|)) && ledger.claims[oldClaimId].supersededBy.absent?);
   var updatedClaims: seq<ClaimRecord> := [];
   var i := 0;
   while (i < |ledger.claims|)
@@ -744,37 +885,47 @@ method supersedeClaim(ledger: Ledger, oldClaimId: int, claimedKind: ClaimKind, e
     invariant (i <= |ledger.claims|)
     invariant (|updatedClaims| == i)
     invariant forall k: int :: ((0 <= k) ==> (k < i) ==> (updatedClaims[k].id == k))
+    invariant forall k: int :: ((0 <= k) ==> (k < i) ==> (updatedClaims[k].supersedes == ledger.claims[k].supersedes))
+    invariant forall k: int :: ((0 <= k) ==> (k < i) ==> canSupersede ==> (k == oldClaimId) ==> (updatedClaims[k].supersededBy.present? && (updatedClaims[k].supersededBy.id == newId)))
+    invariant forall k: int :: ((0 <= k) ==> (k < i) ==> !((canSupersede && (k == oldClaimId))) ==> (updatedClaims[k].supersededBy == ledger.claims[k].supersededBy))
     decreases (|ledger.claims| - i)
   {
     var c := ledger.claims[i];
-    if ((validOld && (i == oldClaimId)) && c.supersededBy.absent?) {
+    if (canSupersede && (i == oldClaimId)) {
       updatedClaims := (updatedClaims + [ClaimRecord(c.id, c.claimedKind, c.effectiveKind, c.evidenceId, c.anchorVerified, c.hasLocator, c.premiseGroups, c.supersedes, present(newId), c.retracted, ClaimStatus.superseded)]);
     } else {
       updatedClaims := (updatedClaims + [c]);
     }
     i := (i + 1);
   }
-  var replacement := ClaimRecord(newId, claimedKind, claimedKind, evidenceId, anchorVerified, hasLocator, premiseGroups, (if validOld then present(oldClaimId) else OptId.absent), OptId.absent, false, ClaimStatus.rejected);
+  var replacement := ClaimRecord(newId, claimedKind, claimedKind, evidenceId, anchorVerified, hasLocator, premiseGroups, (if canSupersede then present(oldClaimId) else OptId.absent), OptId.absent, false, ClaimStatus.rejected);
   updatedClaims := (updatedClaims + [replacement]);
   var i_t15 := recomputeEvidence(ledger.evidence);
   var evidence := i_t15;
   var i_t16 := recomputeClaims(evidence, updatedClaims);
   var claims := i_t16;
+  if canSupersede {
+    supersedeLinksSymmetric_supersede(ledger.claims, claims, oldClaimId);
+  } else {
+    supersedeLinksSymmetric_appendUnlinked(ledger.claims, claims);
+  }
   return Ledger(evidence, claims);
 }
 
 method retractClaim(ledger: Ledger, claimId: int) returns (res: Ledger)
   requires forall i: int :: ((0 <= i) ==> (i < |ledger.evidence|) ==> (ledger.evidence[i].id == i))
   requires forall i: int :: ((0 <= i) ==> (i < |ledger.claims|) ==> (ledger.claims[i].id == i))
+  requires supersedeLinksSymmetric(ledger.claims)
   ensures forall i: int :: ((0 <= i) ==> (i < |res.evidence|) ==> (res.evidence[i].id == i))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].id == i))
+  ensures supersedeLinksSymmetric(res.claims)
   ensures (|res.evidence| == |ledger.evidence|)
   ensures (|res.claims| == |ledger.claims|)
   ensures forall i: int :: ((0 <= i) ==> (i < |res.evidence|) ==> isEvidenceHealthy(res.evidence[i]) ==> forall j: int :: ((0 <= j) ==> (j < |res.evidence[i].derivedFrom|) ==> (((0 <= res.evidence[i].derivedFrom[j]) && (res.evidence[i].derivedFrom[j] < i)) && isEvidenceHealthy(res.evidence[res.evidence[i].derivedFrom[j]]))))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].effectiveKind.marked? ==> (!res.claims[i].status.certified?))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.observed? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.evidence[res.claims[i].evidenceId.id].toolClass.observation?) && res.claims[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.declared? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && (!res.evidence[res.claims[i].evidenceId.id].toolClass.compute?)) && res.claims[i].anchorVerified))
-  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.derived? ==> (evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.claims[i].anchorVerified))
+  ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> res.claims[i].effectiveKind.derived? ==> ((evidenceUsable(res.evidence, res.claims[i].evidenceId) && res.evidence[res.claims[i].evidenceId.id].toolClass.compute?) && res.claims[i].anchorVerified))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> allPremiseGroupsWellFormed(res.claims[i].premiseGroups, i, |res.claims|))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> (res.claims[i].status.certified? || res.claims[i].status.inferred?) ==> (|res.claims[i].premiseGroups| > 0) ==> hasHealthyPremiseGroup(res.claims, res.claims[i].premiseGroups, i))
   ensures forall i: int :: ((0 <= i) ==> (i < |res.claims|) ==> res.claims[i].status.certified? ==> (|res.claims[i].premiseGroups| > 0) ==> hasCertifiedPremiseGroup(res.claims, res.claims[i].premiseGroups, i))
@@ -786,6 +937,8 @@ method retractClaim(ledger: Ledger, claimId: int) returns (res: Ledger)
     invariant (i <= |ledger.claims|)
     invariant (|updatedClaims| == i)
     invariant forall k: int :: ((0 <= k) ==> (k < i) ==> (updatedClaims[k].id == k))
+    invariant forall k: int :: ((0 <= k) ==> (k < i) ==> (updatedClaims[k].supersedes == ledger.claims[k].supersedes))
+    invariant forall k: int :: ((0 <= k) ==> (k < i) ==> (updatedClaims[k].supersededBy == ledger.claims[k].supersededBy))
     decreases (|ledger.claims| - i)
   {
     var c := ledger.claims[i];
@@ -800,6 +953,7 @@ method retractClaim(ledger: Ledger, claimId: int) returns (res: Ledger)
   var evidence := i_t17;
   var i_t18 := recomputeClaims(evidence, updatedClaims);
   var claims := i_t18;
+  supersedeLinksSymmetric_sameLinks(ledger.claims, claims);
   return Ledger(evidence, claims);
 }
 

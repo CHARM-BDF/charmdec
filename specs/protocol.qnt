@@ -364,8 +364,9 @@ module protocol {
       Set([]).union(ledger.claims.indices().filter(i => i != oldId).map(i => [[i]]))
     nondet premiseGroups = premiseGroupChoices.oneOf()
     val newId = ledger.claims.length()
+    val canSupersede = OptId_is_absent(ledger.claims[oldId].supersededBy)
     val updatedPrior = ledger.claims.foldl([], (acc, c) =>
-      if (c.id == oldId and OptId_is_absent(c.supersededBy))
+      if (c.id == oldId and canSupersede)
         acc.append({ ...c, supersededBy: Present({ id: newId }), status: "superseded" })
       else
         acc.append(c)
@@ -387,7 +388,7 @@ module protocol {
       anchorVerified: anchorOk,
       hasLocator: hasLoc,
       premiseGroups: premiseGroups,
-      supersedes: Present({ id: oldId }),
+      supersedes: if (canSupersede) Present({ id: oldId }) else Absent,
       supersededBy: Absent,
       retracted: false,
       status: finalSt,
@@ -527,9 +528,10 @@ module protocol {
         (c.effectiveKind == "declared" and c.status == "certified")
           implies (evidenceUsable(ledger.evidence, c.evidenceId) and
                    ledger.evidence[OptId_id(c.evidenceId)].toolClass != "compute"),
-        // Premise-only derived claims cannot self-certify
-        (c.effectiveKind == "derived" and OptId_is_absent(c.evidenceId))
-          implies (c.status != "certified"),
+        // Derived claims require usable compute evidence to certify
+        (c.effectiveKind == "derived" and c.status == "certified")
+          implies (evidenceUsable(ledger.evidence, c.evidenceId) and
+                   ledger.evidence[OptId_id(c.evidenceId)].toolClass == "compute"),
       }
     )
 
@@ -554,9 +556,13 @@ module protocol {
         (OptId_is_absent(c.supersededBy) and not(c.retracted) and
           c.effectiveKind == "marked" and c.premiseGroups.length() == 0)
           implies (c.status == "rejected"),
-        // Derived claims without evidence require at least one premise group
+        // Derived claims without compute evidence require at least one premise group
         (OptId_is_absent(c.supersededBy) and not(c.retracted) and
-          c.effectiveKind == "derived" and OptId_is_absent(c.evidenceId) and c.premiseGroups.length() == 0)
+          c.effectiveKind == "derived" and
+          (OptId_is_absent(c.evidenceId) or
+            not(evidenceUsable(ledger.evidence, c.evidenceId)) or
+            ledger.evidence[OptId_id(c.evidenceId)].toolClass != "compute") and
+          c.premiseGroups.length() == 0)
           implies (c.status == "rejected"),
       }
     )
@@ -594,12 +600,16 @@ module protocol {
     activeByKind == activeByStatus and (activeByStatus + supCount == ledger.claims.length())
   }
 
+  val SupersedeLinksSymmetric: bool =
+    supersedeLinksSymmetric(ledger.claims)
+
   val Safety: bool = and {
     AuditMonotonicity,
     EvidenceDerivationSoundness,
     NoLaunderedCertification,
     GroundingSoundness,
     Rule5AndCeiling,
+    SupersedeLinksSymmetric,
     SummaryPartitionExact,
   }
 }

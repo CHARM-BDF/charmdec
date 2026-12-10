@@ -2,14 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { assertClaim, emptyLedger, recordEvidence, supersedeClaim } from "../src/ledger.js";
 
-// Deferred regression tests for two open Quint-verified invariant violations.
-// Both tests currently FAIL against core/src/ledger.ts and require coordinated
-// implementation + LemmaScript @ensures changes. They are kept as test.skip
-// so the proof source is tracked in the repo; flip to test() once the fix lands.
-//   - derived_without_compute_capped_at_inferred  -> open issue
-//   - supersede_links_symmetric                   -> open issue
+// Regression proof tests for Quint-verified core ledger invariants:
+//   - derived_without_compute_capped_at_inferred (#5)
+//   - supersede_links_symmetric (#6)
 
-test.skip("derived claim backed by non-compute evidence must not be certified", () => {
+test("derived claim backed by non-compute evidence must not be certified", () => {
   const l0 = emptyLedger();
   const l1 = recordEvidence(l0, "observation", "valid", []);
   const l2 = assertClaim(
@@ -30,7 +27,7 @@ test.skip("derived claim backed by non-compute evidence must not be certified", 
   );
 });
 
-test.skip("superseding an already-superseded claim must keep supersedes/supersededBy links symmetric", () => {
+test("superseding an already-superseded claim must keep supersedes/supersededBy links symmetric", () => {
   const l0 = emptyLedger();
   const l1 = recordEvidence(l0, "observation", "valid", []);
   const l2 = assertClaim(l1, "derived", { tag: "present", id: 0 }, true, false, [[0]]);
