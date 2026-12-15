@@ -44,8 +44,12 @@ export default function WorkbenchPane() {
   const renameWorkspace = useWorkspaceStore(s => s.renameWorkspace);
   const whatIfEvidenceIds = useWorkspaceStore(s => s.whatIfEvidenceIds);
   const whatIfClaimIds = useWorkspaceStore(s => s.whatIfClaimIds);
+  const whatIfAttackIds = useWorkspaceStore(s => s.whatIfAttackIds);
+  const whatIfUndercuts = useWorkspaceStore(s => s.whatIfUndercuts);
   const toggleWhatIfEvidence = useWorkspaceStore(s => s.toggleWhatIfEvidence);
   const toggleWhatIfClaim = useWorkspaceStore(s => s.toggleWhatIfClaim);
+  const toggleWhatIfAttack = useWorkspaceStore(s => s.toggleWhatIfAttack);
+  const toggleWhatIfUndercut = useWorkspaceStore(s => s.toggleWhatIfUndercut);
   const clearWhatIf = useWorkspaceStore(s => s.clearWhatIf);
   const focusClaim = useWorkspaceStore(s => s.focusClaim);
   const focusEvidence = useWorkspaceStore(s => s.focusEvidence);
@@ -61,10 +65,12 @@ export default function WorkbenchPane() {
             snapshot.ledger,
             snapshot.promotions,
             whatIfEvidenceIds,
-            whatIfClaimIds
+            whatIfClaimIds,
+            whatIfAttackIds,
+            whatIfUndercuts
           )
         : null,
-    [snapshot, whatIfEvidenceIds, whatIfClaimIds]
+    [snapshot, whatIfEvidenceIds, whatIfClaimIds, whatIfAttackIds, whatIfUndercuts]
   );
 
   const eigeniusLayers = useMemo(
@@ -72,10 +78,19 @@ export default function WorkbenchPane() {
     [snapshot?.promotions]
   );
 
-  const { brokenClaimItems, degradedClaimItems, cascadedEvidence, invalidatedLayers } = useMemo(() => {
+  const {
+    brokenClaimItems,
+    contestedClaimItems,
+    reinstatedClaimItems,
+    degradedClaimItems,
+    cascadedEvidence,
+    invalidatedLayers,
+  } = useMemo(() => {
     if (!snapshot || !whatIfSim?.isActive) {
       return {
         brokenClaimItems: [] as ImpactClaimEntry[],
+        contestedClaimItems: [] as ImpactClaimEntry[],
+        reinstatedClaimItems: [] as ImpactClaimEntry[],
         degradedClaimItems: [] as Array<{
           claim: NonNullable<typeof snapshot>["claims"][number];
           surviving: number;
@@ -104,6 +119,39 @@ export default function WorkbenchPane() {
             claim,
             simulatedStatus: whatIfSim.simulatedClaimStatus.get(id),
             isDirect: whatIfSim.simulatedClaimIds.has(id),
+            variant: "broken" as const,
+          },
+        ];
+      });
+
+    const contestedClaimItems: ImpactClaimEntry[] = Array.from(
+      whatIfSim.newlyContestedClaimIds
+    )
+      .sort((a, b) => a - b)
+      .flatMap(id => {
+        const claim = claimsById.get(id);
+        if (!claim) return [];
+        return [
+          {
+            claim,
+            simulatedStatus: whatIfSim.simulatedClaimStatus.get(id),
+            variant: "contested" as const,
+          },
+        ];
+      });
+
+    const reinstatedClaimItems: ImpactClaimEntry[] = Array.from(
+      whatIfSim.reinstatedClaimIds
+    )
+      .sort((a, b) => a - b)
+      .flatMap(id => {
+        const claim = claimsById.get(id);
+        if (!claim) return [];
+        return [
+          {
+            claim,
+            simulatedStatus: whatIfSim.simulatedClaimStatus.get(id),
+            variant: "reinstated" as const,
           },
         ];
       });
@@ -137,7 +185,14 @@ export default function WorkbenchPane() {
         return claim ? [{ claim, surviving: info.surviving, total: info.total }] : [];
       });
 
-    return { brokenClaimItems, degradedClaimItems, cascadedEvidence, invalidatedLayers };
+    return {
+      brokenClaimItems,
+      contestedClaimItems,
+      reinstatedClaimItems,
+      degradedClaimItems,
+      cascadedEvidence,
+      invalidatedLayers,
+    };
   }, [snapshot, whatIfSim, eigeniusLayers]);
 
   useEffect(() => {
@@ -296,11 +351,13 @@ export default function WorkbenchPane() {
           {/* Compact verified health pill */}
           {summary && summary.totalActive > 0 && (
             <span
-              title={`${summary.certified} certified, ${summary.inferred} inferred, ${summary.unverified} unverified, ${summary.premiseFailed + summary.rejected} failed`}
+              title={`${summary.certified} certified, ${summary.inferred} inferred, ${summary.contested} contested, ${summary.defeated} defeated, ${summary.unverified} unverified, ${summary.premiseFailed + summary.rejected} failed`}
               className={`hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium ${
                 summary.hasFailures
                   ? "bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300"
-                  : "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+                  : summary.contested > 0
+                    ? "bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+                    : "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
               }`}
             >
               {summary.hasFailures ? (
@@ -309,10 +366,12 @@ export default function WorkbenchPane() {
                 <ShieldCheck size={11} />
               )}
               {summary.hasFailures
-                ? `${summary.premiseFailed + summary.rejected} issue${
-                    summary.premiseFailed + summary.rejected !== 1 ? "s" : ""
+                ? `${summary.premiseFailed + summary.rejected + summary.defeated} defeated/failed${
+                    summary.contested > 0 ? ` · ${summary.contested} contested` : ""
                   }`
-                : `${summary.certified}/${summary.totalActive} verified`}
+                : summary.contested > 0
+                  ? `${summary.certified} verified · ${summary.contested} contested`
+                  : `${summary.certified}/${summary.totalActive} verified`}
             </span>
           )}
 
@@ -371,10 +430,12 @@ export default function WorkbenchPane() {
         </button>
       </header>
 
-      {/* Non-destructive What-If Simulation Strip */}
+      {/* Non-destructive Bidirectional What-If Simulation Strip */}
       {whatIfSim?.isActive && (() => {
         const hasImpactDetails =
           brokenClaimItems.length > 0 ||
+          contestedClaimItems.length > 0 ||
+          reinstatedClaimItems.length > 0 ||
           degradedClaimItems.length > 0 ||
           cascadedEvidence.length > 0 ||
           invalidatedLayers.length > 0;
@@ -433,6 +494,47 @@ export default function WorkbenchPane() {
                       </button>
                     </span>
                   ))}
+                  {whatIfAttackIds.map(id => (
+                    <span
+                      key={`wa-${id}`}
+                      className="inline-flex items-center rounded bg-white dark:bg-zinc-900 border border-rose-300 dark:border-rose-800 font-mono text-[10px] font-semibold text-rose-800 dark:text-rose-200 overflow-hidden"
+                    >
+                      <span className="px-1.5 py-0.5 line-through">A{id + 1}</span>
+                      <button
+                        type="button"
+                        onClick={() => toggleWhatIfAttack(id)}
+                        title={`Restore attack A${id + 1} in simulation`}
+                        className="px-1 py-0.5 border-l border-rose-200 dark:border-rose-800/80 hover:bg-rose-100 dark:hover:bg-rose-900/60"
+                      >
+                        <X size={9} />
+                      </button>
+                    </span>
+                  ))}
+                  {whatIfUndercuts.map((u, idx) => (
+                    <span
+                      key={`wu-${u.targetClaimId}-${u.targetGroupIdx ?? "all"}-${idx}`}
+                      className="inline-flex items-center rounded bg-rose-50 dark:bg-rose-950/70 border border-rose-300 dark:border-rose-800 font-mono text-[10px] font-semibold text-rose-800 dark:text-rose-200 overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => focusClaim(u.targetClaimId, false)}
+                        className="px-1.5 py-0.5 hover:bg-rose-100 dark:hover:bg-rose-900/60"
+                      >
+                        ⚡ undercut C{u.targetClaimId + 1}
+                        {u.targetGroupIdx != null ? `[g${u.targetGroupIdx}]` : ""}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          toggleWhatIfUndercut(u.targetClaimId, u.targetGroupIdx ?? null)
+                        }
+                        title="Remove hypothetical undercut"
+                        className="px-1 py-0.5 border-l border-rose-200 dark:border-rose-800/80 hover:bg-rose-100 dark:hover:bg-rose-900/60"
+                      >
+                        <X size={9} />
+                      </button>
+                    </span>
+                  ))}
                 </div>
                 <span className="text-amber-800/80 dark:text-amber-300/80">
                   → breaks{" "}
@@ -440,6 +542,23 @@ export default function WorkbenchPane() {
                     {whatIfSim.brokenClaimIds.size}
                   </strong>{" "}
                   claim{whatIfSim.brokenClaimIds.size !== 1 ? "s" : ""}
+                  {whatIfSim.newlyContestedClaimIds.size > 0 && (
+                    <>
+                      {" · "}contests{" "}
+                      <strong className="font-semibold text-amber-800 dark:text-amber-300">
+                        {whatIfSim.newlyContestedClaimIds.size}
+                      </strong>
+                    </>
+                  )}
+                  {whatIfSim.reinstatedClaimIds.size > 0 && (
+                    <>
+                      {" · "}reinstates{" "}
+                      <strong className="font-semibold text-emerald-700 dark:text-emerald-400">
+                        {whatIfSim.reinstatedClaimIds.size}
+                      </strong>{" "}
+                      claim{whatIfSim.reinstatedClaimIds.size !== 1 ? "s" : ""}
+                    </>
+                  )}
                   {cascadedEvidence.length > 0 && (
                     <>
                       {" · "}cascades{" "}
@@ -472,8 +591,27 @@ export default function WorkbenchPane() {
 
                 {/* Compact clickable pills when breakdown is collapsed */}
                 {!whatIfExpanded &&
-                  (brokenClaimItems.length > 0 || degradedClaimItems.length > 0) && (
+                  (brokenClaimItems.length > 0 ||
+                    contestedClaimItems.length > 0 ||
+                    reinstatedClaimItems.length > 0 ||
+                    degradedClaimItems.length > 0) && (
                     <div className="flex items-center gap-1 flex-wrap">
+                      {reinstatedClaimItems.map(({ claim }) => (
+                        <button
+                          key={`rc-chip-${claim.id}`}
+                          type="button"
+                          onMouseEnter={() => setImpactHighlight([claim.id])}
+                          onMouseLeave={() => setImpactHighlight([])}
+                          onClick={() => {
+                            setImpactHighlight([]);
+                            focusClaim(claim.id, false);
+                          }}
+                          title={`Reinstated: ${claim.label}: ${claim.meta.statement}`}
+                          className="px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 hover:bg-emerald-200 dark:hover:bg-emerald-900/80 transition-colors"
+                        >
+                          ↑ {claim.label}
+                        </button>
+                      ))}
                       {brokenClaimItems.map(({ claim }) => (
                         <button
                           key={`bc-chip-${claim.id}`}
@@ -488,6 +626,22 @@ export default function WorkbenchPane() {
                           className="px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold bg-rose-100 text-rose-800 dark:bg-rose-950/80 dark:text-rose-300 hover:bg-rose-200 dark:hover:bg-rose-900/80 transition-colors"
                         >
                           {claim.label}
+                        </button>
+                      ))}
+                      {contestedClaimItems.map(({ claim }) => (
+                        <button
+                          key={`cc-chip-${claim.id}`}
+                          type="button"
+                          onMouseEnter={() => setImpactHighlight([claim.id])}
+                          onMouseLeave={() => setImpactHighlight([])}
+                          onClick={() => {
+                            setImpactHighlight([]);
+                            focusClaim(claim.id, false);
+                          }}
+                          title={`Contested: ${claim.label}: ${claim.meta.statement}`}
+                          className="px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold bg-amber-100 text-amber-900 dark:bg-amber-950/80 dark:text-amber-200 hover:bg-amber-200 dark:hover:bg-amber-900/80 transition-colors"
+                        >
+                          ⚔ {claim.label}
                         </button>
                       ))}
                       {degradedClaimItems.map(({ claim, surviving, total }) => (
@@ -542,6 +696,20 @@ export default function WorkbenchPane() {
 
             {whatIfExpanded && hasImpactDetails && (
               <div className="mt-1.5 pt-1.5 border-t border-amber-200/70 dark:border-amber-900/60 space-y-1.5">
+                {reinstatedClaimItems.length > 0 && (
+                  <WhatIfImpactList
+                    items={reinstatedClaimItems}
+                    maxHeightClass="max-h-36"
+                  />
+                )}
+
+                {contestedClaimItems.length > 0 && (
+                  <WhatIfImpactList
+                    items={contestedClaimItems}
+                    maxHeightClass="max-h-36"
+                  />
+                )}
+
                 {brokenClaimItems.length > 0 && (
                   <WhatIfImpactList items={brokenClaimItems} maxHeightClass="max-h-36" />
                 )}

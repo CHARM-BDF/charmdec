@@ -166,9 +166,13 @@ export function buildEigeniusPromotionBundle(
     if (
       c.status === "rejected" ||
       c.status === "premise_failed" ||
+      c.status === "defeated" ||
       c.status === "unverified"
     ) {
       return `claim status is ${c.status}`;
+    }
+    if (c.status === "contested" && !opts.includeDisputed) {
+      return "claim status is contested (active rebuttal or attack cycle; pass includeDisputed: true to include)";
     }
     if (c.status === "inferred" && !opts.includeInferred && !opts.claimIds) {
       return "inferred claim excluded by default (pass includeInferred: true to include)";

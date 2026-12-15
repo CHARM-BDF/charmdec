@@ -71,6 +71,7 @@ function normalizeSpecLedger(rawLedger: unknown): Ledger {
       retracted: c.retracted,
       status: c.status,
     })),
+    attacks: [],
   };
 }
 

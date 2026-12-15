@@ -39,11 +39,26 @@ export type ClaimKind =
 export type ClaimStatus =
   | "certified"
   | "inferred"
+  | "contested"
+  | "defeated"
   | "unverified"
   | "premise_failed"
   | "rejected"
   | "superseded"
   | "retracted";
+
+export type AttackKind = "rebuts" | "undercuts";
+
+export interface AttackRecord {
+  id: number;
+  attackerId: number;
+  targetClaimId: number;
+  targetGroupIdx: OptId;
+  kind: AttackKind;
+  retracted: boolean;
+}
+
+export type TriState = "in" | "out" | "undecided";
 
 export interface ClaimRecord {
   id: number;
@@ -62,6 +77,7 @@ export interface ClaimRecord {
 export interface Ledger {
   evidence: EvidenceRecord[];
   claims: ClaimRecord[];
+  attacks: AttackRecord[];
 }
 
 export interface LedgerSummary {
@@ -71,6 +87,8 @@ export interface LedgerSummary {
   marked: number;
   certified: number;
   inferred: number;
+  contested: number;
+  defeated: number;
   unverified: number;
   premiseFailed: number;
   rejected: number;
@@ -86,25 +104,33 @@ export interface LedgerSummary {
 
 //@ pure
 export function isFailingStatus(s: ClaimStatus): boolean {
-  //@ ensures \result === (s === "rejected" || s === "unverified" || s === "premise_failed" || s === "retracted")
-  return (
-    s === "rejected" ||
-    s === "unverified" ||
-    s === "premise_failed" ||
-    s === "retracted"
-  );
-}
-
-//@ pure
-export function isBrokenPremiseStatus(s: ClaimStatus): boolean {
-  //@ ensures \result === (s === "rejected" || s === "unverified" || s === "premise_failed" || s === "retracted" || s === "superseded")
+  //@ ensures \result === (s === "rejected" || s === "unverified" || s === "premise_failed" || s === "retracted" || s === "defeated")
   return (
     s === "rejected" ||
     s === "unverified" ||
     s === "premise_failed" ||
     s === "retracted" ||
-    s === "superseded"
+    s === "defeated"
   );
+}
+
+//@ pure
+export function isBrokenPremiseStatus(s: ClaimStatus): boolean {
+  //@ ensures \result === (s === "rejected" || s === "unverified" || s === "premise_failed" || s === "retracted" || s === "superseded" || s === "defeated")
+  return (
+    s === "rejected" ||
+    s === "unverified" ||
+    s === "premise_failed" ||
+    s === "retracted" ||
+    s === "superseded" ||
+    s === "defeated"
+  );
+}
+
+//@ pure
+export function isStandingStatus(s: ClaimStatus): boolean {
+  //@ ensures \result === (s === "certified" || s === "inferred" || s === "contested")
+  return s === "certified" || s === "inferred" || s === "contested";
 }
 
 //@ pure
@@ -297,7 +323,7 @@ export function isGroupCertified(
   grp: number[],
   selfId: number
 ): boolean {
-  //@ ensures \result === forall(j, 0 <= j && j < grp.length ==> (0 <= grp[j] && grp[j] < selfId && grp[j] < claims.length && !isBrokenPremiseStatus(claims[grp[j]].status) && claims[grp[j]].status !== "inferred"))
+  //@ ensures \result === forall(j, 0 <= j && j < grp.length ==> (0 <= grp[j] && grp[j] < selfId && grp[j] < claims.length && !isBrokenPremiseStatus(claims[grp[j]].status) && claims[grp[j]].status !== "inferred" && claims[grp[j]].status !== "contested"))
   //@ decreases grp.length
   if (grp.length === 0) return true;
   const p = grp[0];
@@ -307,6 +333,7 @@ export function isGroupCertified(
     p < claims.length &&
     !isBrokenPremiseStatus(claims[p].status) &&
     claims[p].status !== "inferred" &&
+    claims[p].status !== "contested" &&
     isGroupCertified(claims, grp.slice(1), selfId)
   );
 }
@@ -476,11 +503,12 @@ export function propagateClaimStatus(
 ): ClaimStatus {
   //@ ensures (localStatus === "superseded" || localStatus === "retracted") ==> \result === localStatus
   //@ ensures (localStatus !== "superseded" && localStatus !== "retracted" && !premisesOrdered) ==> \result === "rejected"
-  //@ ensures (localStatus !== "superseded" && localStatus !== "retracted" && premisesOrdered && (localStatus === "rejected" || localStatus === "unverified")) ==> \result === localStatus
-  //@ ensures (localStatus !== "superseded" && localStatus !== "retracted" && premisesOrdered && (localStatus === "certified" || localStatus === "inferred") && anyBrokenPremise) ==> \result === "premise_failed"
+  //@ ensures (localStatus !== "superseded" && localStatus !== "retracted" && premisesOrdered && (localStatus === "rejected" || localStatus === "unverified" || localStatus === "defeated")) ==> \result === localStatus
+  //@ ensures (localStatus !== "superseded" && localStatus !== "retracted" && premisesOrdered && (localStatus === "certified" || localStatus === "inferred" || localStatus === "contested") && anyBrokenPremise) ==> \result === "premise_failed"
   //@ ensures (localStatus === "certified" && premisesOrdered && !anyBrokenPremise && anyInferredPremise) ==> \result === "inferred"
   //@ ensures (localStatus === "certified" && premisesOrdered && !anyBrokenPremise && !anyInferredPremise) ==> \result === "certified"
   //@ ensures (localStatus === "inferred" && premisesOrdered && !anyBrokenPremise) ==> \result === "inferred"
+  //@ ensures (localStatus === "contested" && premisesOrdered && !anyBrokenPremise) ==> \result === "contested"
   //@ ensures (localStatus === "premise_failed" && premisesOrdered) ==> \result === "premise_failed"
   if (localStatus === "superseded" || localStatus === "retracted") {
     return localStatus;
@@ -491,7 +519,8 @@ export function propagateClaimStatus(
   if (
     localStatus === "rejected" ||
     localStatus === "unverified" ||
-    localStatus === "premise_failed"
+    localStatus === "premise_failed" ||
+    localStatus === "defeated"
   ) {
     return localStatus;
   }
@@ -571,6 +600,7 @@ export function recomputeClaims(
   //@ ensures forall(i, 0 <= i && i < \result.length ==> \result[i].premiseGroups === claims[i].premiseGroups)
   //@ ensures forall(i, 0 <= i && i < \result.length ==> \result[i].supersedes === claims[i].supersedes)
   //@ ensures forall(i, 0 <= i && i < \result.length ==> \result[i].supersededBy === claims[i].supersededBy)
+  //@ ensures forall(i, 0 <= i && i < \result.length ==> \result[i].status !== "contested")
   //@ ensures forall(i, 0 <= i && i < \result.length ==> (\result[i].effectiveKind === "marked" ==> \result[i].status !== "certified"))
   //@ ensures forall(i, 0 <= i && i < \result.length ==> ((\result[i].status === "certified" && \result[i].effectiveKind === "observed") ==> (evidenceUsable(evidence, \result[i].evidenceId) && evidence[\result[i].evidenceId.id].toolClass === "observation" && \result[i].anchorVerified)))
   //@ ensures forall(i, 0 <= i && i < \result.length ==> ((\result[i].status === "certified" && \result[i].effectiveKind === "declared") ==> (evidenceUsable(evidence, \result[i].evidenceId) && evidence[\result[i].evidenceId.id].toolClass !== "compute" && \result[i].anchorVerified)))
@@ -589,6 +619,7 @@ export function recomputeClaims(
     //@ invariant forall(k, 0 <= k && k < i ==> out[k].premiseGroups === claims[k].premiseGroups)
     //@ invariant forall(k, 0 <= k && k < i ==> out[k].supersedes === claims[k].supersedes)
     //@ invariant forall(k, 0 <= k && k < i ==> out[k].supersededBy === claims[k].supersededBy)
+    //@ invariant forall(k, 0 <= k && k < i ==> out[k].status !== "contested")
     //@ invariant forall(k, 0 <= k && k < i ==> (out[k].effectiveKind === "marked" ==> out[k].status !== "certified"))
     //@ invariant forall(k, 0 <= k && k < i ==> ((out[k].status === "certified" && out[k].effectiveKind === "observed") ==> (evidenceUsable(evidence, out[k].evidenceId) && evidence[out[k].evidenceId.id].toolClass === "observation" && out[k].anchorVerified)))
     //@ invariant forall(k, 0 <= k && k < i ==> ((out[k].status === "certified" && out[k].effectiveKind === "declared") ==> (evidenceUsable(evidence, out[k].evidenceId) && evidence[out[k].evidenceId.id].toolClass !== "compute" && out[k].anchorVerified)))
@@ -644,14 +675,431 @@ export function recomputeClaims(
 }
 
 // ---------------------------------------------------------------------------
+// Defeasible Argumentation Core (3-Valued Grounded Extension over Attacks)
+// ---------------------------------------------------------------------------
+
+//@ pure
+export function attackIdsFrom(attacks: AttackRecord[], idx: number): boolean {
+  //@ requires 0 <= idx && idx <= attacks.length
+  //@ ensures \result === forall(i, idx <= i && i < attacks.length ==> attacks[i].id === i)
+  //@ decreases attacks.length - idx
+  if (idx === attacks.length) return true;
+  return attacks[idx].id === idx && attackIdsFrom(attacks, idx + 1);
+}
+
+//@ pure
+export function attackIdsWellFormed(attacks: AttackRecord[]): boolean {
+  //@ ensures \result === forall(i, 0 <= i && i < attacks.length ==> attacks[i].id === i)
+  return attackIdsFrom(attacks, 0);
+}
+
+//@ pure
+export function attackTargetsUndercut(
+  a: AttackRecord,
+  targetClaimId: number,
+  groupIdx: OptId,
+  claimCount: number
+): boolean {
+  //@ ensures \result === (!a.retracted && a.kind === "undercuts" && a.targetClaimId === targetClaimId && 0 <= a.attackerId && a.attackerId < claimCount && a.attackerId !== targetClaimId && (a.targetGroupIdx.tag === "absent" || (groupIdx.tag === "present" && a.targetGroupIdx.id === groupIdx.id)))
+  return (
+    !a.retracted &&
+    a.kind === "undercuts" &&
+    a.targetClaimId === targetClaimId &&
+    0 <= a.attackerId &&
+    a.attackerId < claimCount &&
+    a.attackerId !== targetClaimId &&
+    (a.targetGroupIdx.tag === "absent" ||
+      (groupIdx.tag === "present" && a.targetGroupIdx.id === groupIdx.id))
+  );
+}
+
+//@ pure
+export function attackTargetsRebut(
+  a: AttackRecord,
+  targetClaimId: number,
+  claimCount: number
+): boolean {
+  //@ ensures \result === (!a.retracted && a.kind === "rebuts" && a.targetClaimId === targetClaimId && 0 <= a.attackerId && a.attackerId < claimCount && a.attackerId !== targetClaimId)
+  return (
+    !a.retracted &&
+    a.kind === "rebuts" &&
+    a.targetClaimId === targetClaimId &&
+    0 <= a.attackerId &&
+    a.attackerId < claimCount &&
+    a.attackerId !== targetClaimId
+  );
+}
+
+//@ pure
+export function hasInUndercutter(
+  attacks: AttackRecord[],
+  states: TriState[],
+  targetClaimId: number,
+  groupIdx: OptId
+): boolean {
+  //@ ensures \result === exists(i, 0 <= i && i < attacks.length && attackTargetsUndercut(attacks[i], targetClaimId, groupIdx, states.length) && states[attacks[i].attackerId] === "in")
+  //@ decreases attacks.length
+  if (attacks.length === 0) return false;
+  const a = attacks[0];
+  return (
+    (attackTargetsUndercut(a, targetClaimId, groupIdx, states.length) &&
+      states[a.attackerId] === "in") ||
+    hasInUndercutter(attacks.slice(1), states, targetClaimId, groupIdx)
+  );
+}
+
+//@ pure
+export function allUndercuttersOut(
+  attacks: AttackRecord[],
+  states: TriState[],
+  targetClaimId: number,
+  groupIdx: OptId
+): boolean {
+  //@ ensures \result === forall(i, 0 <= i && i < attacks.length ==> (attackTargetsUndercut(attacks[i], targetClaimId, groupIdx, states.length) ==> states[attacks[i].attackerId] === "out"))
+  //@ decreases attacks.length
+  if (attacks.length === 0) return true;
+  const a = attacks[0];
+  return (
+    (!attackTargetsUndercut(a, targetClaimId, groupIdx, states.length) ||
+      states[a.attackerId] === "out") &&
+    allUndercuttersOut(attacks.slice(1), states, targetClaimId, groupIdx)
+  );
+}
+
+//@ pure
+export function hasInRebutter(
+  attacks: AttackRecord[],
+  states: TriState[],
+  targetClaimId: number
+): boolean {
+  //@ ensures \result === exists(i, 0 <= i && i < attacks.length && attackTargetsRebut(attacks[i], targetClaimId, states.length) && states[attacks[i].attackerId] === "in")
+  //@ decreases attacks.length
+  if (attacks.length === 0) return false;
+  const a = attacks[0];
+  return (
+    (attackTargetsRebut(a, targetClaimId, states.length) &&
+      states[a.attackerId] === "in") ||
+    hasInRebutter(attacks.slice(1), states, targetClaimId)
+  );
+}
+
+//@ pure
+export function allPremisesIn(
+  states: TriState[],
+  grp: number[],
+  selfId: number
+): boolean {
+  //@ ensures \result === forall(j, 0 <= j && j < grp.length ==> (0 <= grp[j] && grp[j] < selfId && grp[j] < states.length && states[grp[j]] === "in"))
+  //@ decreases grp.length
+  if (grp.length === 0) return true;
+  const p = grp[0];
+  return (
+    0 <= p &&
+    p < selfId &&
+    p < states.length &&
+    states[p] === "in" &&
+    allPremisesIn(states, grp.slice(1), selfId)
+  );
+}
+
+//@ pure
+export function anyPremiseOut(
+  states: TriState[],
+  grp: number[],
+  selfId: number
+): boolean {
+  //@ ensures \result === exists(j, 0 <= j && j < grp.length && (grp[j] < 0 || grp[j] >= selfId || grp[j] >= states.length || states[grp[j]] === "out"))
+  //@ decreases grp.length
+  if (grp.length === 0) return false;
+  const p = grp[0];
+  return (
+    p < 0 ||
+    p >= selfId ||
+    p >= states.length ||
+    states[p] === "out" ||
+    anyPremiseOut(states, grp.slice(1), selfId)
+  );
+}
+
+//@ pure
+export function hasInGroupFrom(
+  states: TriState[],
+  attacks: AttackRecord[],
+  groups: number[][],
+  selfId: number,
+  gIdx: number
+): boolean {
+  //@ requires 0 <= gIdx && gIdx <= groups.length
+  //@ decreases groups.length - gIdx
+  if (gIdx === groups.length) return false;
+  const grp = groups[gIdx];
+  const ok =
+    grp.length > 0 &&
+    allPremisesIn(states, grp, selfId) &&
+    allUndercuttersOut(attacks, states, selfId, { tag: "present", id: gIdx });
+  return ok || hasInGroupFrom(states, attacks, groups, selfId, gIdx + 1);
+}
+
+//@ pure
+export function allGroupsOutFrom(
+  states: TriState[],
+  attacks: AttackRecord[],
+  groups: number[][],
+  selfId: number,
+  gIdx: number
+): boolean {
+  //@ requires 0 <= gIdx && gIdx <= groups.length
+  //@ decreases groups.length - gIdx
+  if (gIdx === groups.length) return true;
+  const grp = groups[gIdx];
+  const knocked =
+    grp.length === 0 ||
+    anyPremiseOut(states, grp, selfId) ||
+    hasInUndercutter(attacks, states, selfId, { tag: "present", id: gIdx });
+  return knocked && allGroupsOutFrom(states, attacks, groups, selfId, gIdx + 1);
+}
+
+//@ pure
+export function hasPremiseInGroupFrom(
+  states: TriState[],
+  groups: number[][],
+  selfId: number,
+  gIdx: number
+): boolean {
+  //@ requires 0 <= gIdx && gIdx <= groups.length
+  //@ decreases groups.length - gIdx
+  if (gIdx === groups.length) return false;
+  const grp = groups[gIdx];
+  return (
+    (grp.length > 0 && allPremisesIn(states, grp, selfId)) ||
+    hasPremiseInGroupFrom(states, groups, selfId, gIdx + 1)
+  );
+}
+
+//@ pure
+export function hasCertifiedNonUndercutGroupFrom(
+  claims: ClaimRecord[],
+  attacks: AttackRecord[],
+  states: TriState[],
+  groups: number[][],
+  selfId: number,
+  gIdx: number
+): boolean {
+  //@ requires 0 <= gIdx && gIdx <= groups.length
+  //@ decreases groups.length - gIdx
+  if (gIdx === groups.length) return false;
+  const grp = groups[gIdx];
+  const ok =
+    grp.length > 0 &&
+    isGroupCertified(claims, grp, selfId) &&
+    allUndercuttersOut(attacks, states, selfId, { tag: "present", id: gIdx });
+  return (
+    ok ||
+    hasCertifiedNonUndercutGroupFrom(claims, attacks, states, groups, selfId, gIdx + 1)
+  );
+}
+
+//@ pure
+export function hasHealthyNonUndercutGroupFrom(
+  claims: ClaimRecord[],
+  attacks: AttackRecord[],
+  states: TriState[],
+  groups: number[][],
+  selfId: number,
+  gIdx: number
+): boolean {
+  //@ requires 0 <= gIdx && gIdx <= groups.length
+  //@ decreases groups.length - gIdx
+  if (gIdx === groups.length) return false;
+  const grp = groups[gIdx];
+  const ok =
+    grp.length > 0 &&
+    isGroupHealthy(claims, grp, selfId) &&
+    allUndercuttersOut(attacks, states, selfId, { tag: "present", id: gIdx });
+  return (
+    ok ||
+    hasHealthyNonUndercutGroupFrom(claims, attacks, states, groups, selfId, gIdx + 1)
+  );
+}
+
+/**
+ * Evaluate defeasible `undercuts` and `rebuts` attacks over base-supported claims
+ * via Dung-style 3-valued grounded semantics.
+ *
+ * Guarantees:
+ * - Never upgrades a non-standing claim (rejected/unverified/retracted/superseded/premise_failed).
+ * - Never promotes `inferred` or `marked` to `certified`.
+ * - Every `certified` claim has no active standing `rebuts` attacker and preserves all grounding invariants.
+ * - Multi-level reinstatement (undercutter of an attacker restores the target) resolves deterministically.
+ */
+export function applyDefeasibleAttacks(
+  baseClaims: ClaimRecord[],
+  attacks: AttackRecord[]
+): ClaimRecord[] {
+  //@ requires forall(i, 0 <= i && i < baseClaims.length ==> baseClaims[i].id === i)
+  //@ requires forall(i, 0 <= i && i < baseClaims.length ==> baseClaims[i].status !== "contested")
+  //@ requires forall(i, 0 <= i && i < baseClaims.length ==> (((baseClaims[i].status === "certified" || baseClaims[i].status === "inferred") && baseClaims[i].premiseGroups.length > 0) ==> hasHealthyPremiseGroup(baseClaims, baseClaims[i].premiseGroups, i)))
+  //@ requires forall(i, 0 <= i && i < baseClaims.length ==> ((baseClaims[i].status === "certified" && baseClaims[i].premiseGroups.length > 0) ==> hasCertifiedPremiseGroup(baseClaims, baseClaims[i].premiseGroups, i)))
+  //@ ensures \result.length === baseClaims.length
+  //@ ensures forall(i, 0 <= i && i < \result.length ==> \result[i].id === i)
+  //@ ensures forall(i, 0 <= i && i < \result.length ==> \result[i].claimedKind === baseClaims[i].claimedKind)
+  //@ ensures forall(i, 0 <= i && i < \result.length ==> \result[i].effectiveKind === baseClaims[i].effectiveKind)
+  //@ ensures forall(i, 0 <= i && i < \result.length ==> \result[i].evidenceId === baseClaims[i].evidenceId)
+  //@ ensures forall(i, 0 <= i && i < \result.length ==> \result[i].anchorVerified === baseClaims[i].anchorVerified)
+  //@ ensures forall(i, 0 <= i && i < \result.length ==> \result[i].premiseGroups === baseClaims[i].premiseGroups)
+  //@ ensures forall(i, 0 <= i && i < \result.length ==> \result[i].supersedes === baseClaims[i].supersedes)
+  //@ ensures forall(i, 0 <= i && i < \result.length ==> \result[i].supersededBy === baseClaims[i].supersededBy)
+  //@ ensures forall(i, 0 <= i && i < \result.length ==> (\result[i].status === "certified" ==> baseClaims[i].status === "certified"))
+  //@ ensures forall(i, 0 <= i && i < \result.length ==> ((\result[i].status === "certified" || \result[i].status === "inferred" || \result[i].status === "contested") ==> (baseClaims[i].status === "certified" || baseClaims[i].status === "inferred")))
+  //@ ensures forall(i, 0 <= i && i < \result.length ==> (((\result[i].status === "certified" || \result[i].status === "inferred") && \result[i].premiseGroups.length > 0) ==> hasHealthyPremiseGroup(\result, \result[i].premiseGroups, i)))
+  //@ ensures forall(i, 0 <= i && i < \result.length ==> ((\result[i].status === "certified" && \result[i].premiseGroups.length > 0) ==> hasCertifiedPremiseGroup(\result, \result[i].premiseGroups, i)))
+  if (attacks.length === 0) {
+    return baseClaims;
+  }
+
+  // 1. Initialize grounded extension tri-states
+  let states: TriState[] = [];
+  let idx = 0;
+  while (idx < baseClaims.length) {
+    //@ invariant 0 <= idx && idx <= baseClaims.length
+    //@ invariant states.length === idx
+    //@ decreases baseClaims.length - idx
+    const st = baseClaims[idx].status;
+    if (st === "certified" || st === "inferred") {
+      states.push("undecided");
+    } else {
+      states.push("out");
+    }
+    idx = idx + 1;
+  }
+
+  // 2. Monotone grounded fixpoint (at most baseClaims.length rounds)
+  let round = 0;
+  let changed = true;
+  while (round < baseClaims.length && changed) {
+    //@ invariant 0 <= round && round <= baseClaims.length
+    //@ invariant states.length === baseClaims.length
+    //@ decreases baseClaims.length - round
+    const nextStates: TriState[] = [];
+    let stepChanged = false;
+    let i = 0;
+    while (i < baseClaims.length) {
+      //@ invariant 0 <= i && i <= baseClaims.length
+      //@ invariant nextStates.length === i
+      //@ decreases baseClaims.length - i
+      const cur = states[i];
+      if (cur !== "undecided") {
+        nextStates.push(cur);
+      } else {
+        const c = baseClaims[i];
+        let nxt: TriState = "undecided";
+        if (c.premiseGroups.length === 0) {
+          if (hasInUndercutter(attacks, states, i, { tag: "absent" })) {
+            nxt = "out";
+          } else if (allUndercuttersOut(attacks, states, i, { tag: "absent" })) {
+            nxt = "in";
+          }
+        } else {
+          if (hasInGroupFrom(states, attacks, c.premiseGroups, i, 0)) {
+            nxt = "in";
+          } else if (allGroupsOutFrom(states, attacks, c.premiseGroups, i, 0)) {
+            nxt = "out";
+          }
+        }
+        if (nxt !== cur) {
+          stepChanged = true;
+        }
+        nextStates.push(nxt);
+      }
+      i = i + 1;
+    }
+    states = nextStates;
+    changed = stepChanged;
+    round = round + 1;
+  }
+
+  // 3. Project grounded states + rebuttals + epistemic ceiling bottom-up
+  const out: ClaimRecord[] = [];
+  let k = 0;
+  while (k < baseClaims.length) {
+    //@ invariant 0 <= k && k <= baseClaims.length
+    //@ invariant out.length === k
+    //@ invariant forall(m, 0 <= m && m < k ==> out[m].id === m)
+    //@ invariant forall(m, 0 <= m && m < k ==> out[m].claimedKind === baseClaims[m].claimedKind)
+    //@ invariant forall(m, 0 <= m && m < k ==> out[m].effectiveKind === baseClaims[m].effectiveKind)
+    //@ invariant forall(m, 0 <= m && m < k ==> out[m].evidenceId === baseClaims[m].evidenceId)
+    //@ invariant forall(m, 0 <= m && m < k ==> out[m].anchorVerified === baseClaims[m].anchorVerified)
+    //@ invariant forall(m, 0 <= m && m < k ==> out[m].premiseGroups === baseClaims[m].premiseGroups)
+    //@ invariant forall(m, 0 <= m && m < k ==> out[m].supersedes === baseClaims[m].supersedes)
+    //@ invariant forall(m, 0 <= m && m < k ==> out[m].supersededBy === baseClaims[m].supersededBy)
+    //@ invariant forall(m, 0 <= m && m < k ==> (out[m].status === "certified" ==> baseClaims[m].status === "certified"))
+    //@ invariant forall(m, 0 <= m && m < k ==> ((out[m].status === "certified" || out[m].status === "inferred" || out[m].status === "contested") ==> (baseClaims[m].status === "certified" || baseClaims[m].status === "inferred")))
+    //@ invariant forall(m, 0 <= m && m < k ==> (((out[m].status === "certified" || out[m].status === "inferred") && out[m].premiseGroups.length > 0) ==> hasHealthyPremiseGroup(out, out[m].premiseGroups, m)))
+    //@ invariant forall(m, 0 <= m && m < k ==> ((out[m].status === "certified" && out[m].premiseGroups.length > 0) ==> hasCertifiedPremiseGroup(out, out[m].premiseGroups, m)))
+    //@ decreases baseClaims.length - k
+    const c = baseClaims[k];
+    let finalSt: ClaimStatus = c.status;
+    if (c.status === "certified" || c.status === "inferred") {
+      const tri = states[k];
+      if (tri === "out") {
+        if (c.premiseGroups.length === 0) {
+          finalSt = "defeated";
+        } else if (hasPremiseInGroupFrom(states, c.premiseGroups, k, 0)) {
+          finalSt = "defeated";
+        } else {
+          finalSt = "premise_failed";
+        }
+      } else if (tri === "undecided") {
+        finalSt = "contested";
+      } else {
+        // tri === "in"
+        const rebutted = hasInRebutter(attacks, states, k);
+        if (rebutted) {
+          finalSt = "contested";
+        } else if (c.premiseGroups.length === 0) {
+          finalSt = c.status;
+        } else if (!hasHealthyPremiseGroup(out, c.premiseGroups, k)) {
+          finalSt = "premise_failed";
+        } else if (
+          c.status === "certified" &&
+          hasCertifiedPremiseGroup(out, c.premiseGroups, k) &&
+          hasCertifiedNonUndercutGroupFrom(out, attacks, states, c.premiseGroups, k, 0)
+        ) {
+          finalSt = "certified";
+        } else {
+          finalSt = "inferred";
+        }
+      }
+    }
+
+    out.push({
+      id: c.id,
+      claimedKind: c.claimedKind,
+      effectiveKind: c.effectiveKind,
+      evidenceId: c.evidenceId,
+      anchorVerified: c.anchorVerified,
+      hasLocator: c.hasLocator,
+      premiseGroups: c.premiseGroups,
+      supersedes: c.supersedes,
+      supersededBy: c.supersededBy,
+      retracted: c.retracted,
+      status: finalSt,
+    });
+    k = k + 1;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 // State Machine Entrypoints: emptyLedger() & apply(ledger, op)
 // ---------------------------------------------------------------------------
 
 export function emptyLedger(): Ledger {
   //@ ensures \result.evidence.length === 0
   //@ ensures \result.claims.length === 0
+  //@ ensures \result.attacks.length === 0
   //@ ensures supersedeLinksSymmetric(\result.claims)
-  return { evidence: [], claims: [] };
+  return { evidence: [], claims: [], attacks: [] };
 }
 
 export function recordEvidence(
@@ -662,12 +1110,15 @@ export function recordEvidence(
 ): Ledger {
   //@ requires forall(i, 0 <= i && i < ledger.evidence.length ==> ledger.evidence[i].id === i)
   //@ requires forall(i, 0 <= i && i < ledger.claims.length ==> ledger.claims[i].id === i)
+  //@ requires forall(i, 0 <= i && i < ledger.attacks.length ==> ledger.attacks[i].id === i)
   //@ requires supersedeLinksSymmetric(ledger.claims)
   //@ ensures forall(i, 0 <= i && i < \result.evidence.length ==> \result.evidence[i].id === i)
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> \result.claims[i].id === i)
+  //@ ensures forall(i, 0 <= i && i < \result.attacks.length ==> \result.attacks[i].id === i)
   //@ ensures supersedeLinksSymmetric(\result.claims)
   //@ ensures \result.evidence.length === ledger.evidence.length + 1
   //@ ensures \result.claims.length === ledger.claims.length
+  //@ ensures \result.attacks.length === ledger.attacks.length
   //@ ensures forall(i, 0 <= i && i < \result.evidence.length ==> (isEvidenceHealthy(\result.evidence[i]) ==> forall(j, 0 <= j && j < \result.evidence[i].derivedFrom.length ==> (0 <= \result.evidence[i].derivedFrom[j] && \result.evidence[i].derivedFrom[j] < i && isEvidenceHealthy(\result.evidence[\result.evidence[i].derivedFrom[j]])))))
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> (\result.claims[i].effectiveKind === "marked" ==> \result.claims[i].status !== "certified"))
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "observed") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.evidence[\result.claims[i].evidenceId.id].toolClass === "observation" && \result.claims[i].anchorVerified)))
@@ -684,19 +1135,23 @@ export function recordEvidence(
     supersededBy: { tag: "absent" },
   };
   const evidence = recomputeEvidence([...ledger.evidence, nextEv]);
-  const claims = recomputeClaims(evidence, ledger.claims);
-  return { evidence, claims };
+  const baseClaims = recomputeClaims(evidence, ledger.claims);
+  const claims = applyDefeasibleAttacks(baseClaims, ledger.attacks);
+  return { evidence, claims, attacks: ledger.attacks };
 }
 
 export function retractEvidence(ledger: Ledger, evidenceId: number): Ledger {
   //@ requires forall(i, 0 <= i && i < ledger.evidence.length ==> ledger.evidence[i].id === i)
   //@ requires forall(i, 0 <= i && i < ledger.claims.length ==> ledger.claims[i].id === i)
+  //@ requires forall(i, 0 <= i && i < ledger.attacks.length ==> ledger.attacks[i].id === i)
   //@ requires supersedeLinksSymmetric(ledger.claims)
   //@ ensures forall(i, 0 <= i && i < \result.evidence.length ==> \result.evidence[i].id === i)
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> \result.claims[i].id === i)
+  //@ ensures forall(i, 0 <= i && i < \result.attacks.length ==> \result.attacks[i].id === i)
   //@ ensures supersedeLinksSymmetric(\result.claims)
   //@ ensures \result.evidence.length === ledger.evidence.length
   //@ ensures \result.claims.length === ledger.claims.length
+  //@ ensures \result.attacks.length === ledger.attacks.length
   //@ ensures (0 <= evidenceId && evidenceId < \result.evidence.length) ==> !isEvidenceHealthy(\result.evidence[evidenceId])
   //@ ensures forall(i, 0 <= i && i < \result.evidence.length ==> (isEvidenceHealthy(\result.evidence[i]) ==> forall(j, 0 <= j && j < \result.evidence[i].derivedFrom.length ==> (0 <= \result.evidence[i].derivedFrom[j] && \result.evidence[i].derivedFrom[j] < i && isEvidenceHealthy(\result.evidence[\result.evidence[i].derivedFrom[j]])))))
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> (\result.claims[i].effectiveKind === "marked" ==> \result.claims[i].status !== "certified"))
@@ -729,8 +1184,9 @@ export function retractEvidence(ledger: Ledger, evidenceId: number): Ledger {
     i = i + 1;
   }
   const evidence = recomputeEvidence(rawEvidence);
-  const claims = recomputeClaims(evidence, ledger.claims);
-  return { evidence, claims };
+  const baseClaims = recomputeClaims(evidence, ledger.claims);
+  const claims = applyDefeasibleAttacks(baseClaims, ledger.attacks);
+  return { evidence, claims, attacks: ledger.attacks };
 }
 
 export function assertClaim(
@@ -743,12 +1199,15 @@ export function assertClaim(
 ): Ledger {
   //@ requires forall(i, 0 <= i && i < ledger.evidence.length ==> ledger.evidence[i].id === i)
   //@ requires forall(i, 0 <= i && i < ledger.claims.length ==> ledger.claims[i].id === i)
+  //@ requires forall(i, 0 <= i && i < ledger.attacks.length ==> ledger.attacks[i].id === i)
   //@ requires supersedeLinksSymmetric(ledger.claims)
   //@ ensures forall(i, 0 <= i && i < \result.evidence.length ==> \result.evidence[i].id === i)
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> \result.claims[i].id === i)
+  //@ ensures forall(i, 0 <= i && i < \result.attacks.length ==> \result.attacks[i].id === i)
   //@ ensures supersedeLinksSymmetric(\result.claims)
   //@ ensures \result.evidence.length === ledger.evidence.length
   //@ ensures \result.claims.length === ledger.claims.length + 1
+  //@ ensures \result.attacks.length === ledger.attacks.length
   //@ ensures forall(i, 0 <= i && i < \result.evidence.length ==> (isEvidenceHealthy(\result.evidence[i]) ==> forall(j, 0 <= j && j < \result.evidence[i].derivedFrom.length ==> (0 <= \result.evidence[i].derivedFrom[j] && \result.evidence[i].derivedFrom[j] < i && isEvidenceHealthy(\result.evidence[\result.evidence[i].derivedFrom[j]])))))
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> (\result.claims[i].effectiveKind === "marked" ==> \result.claims[i].status !== "certified"))
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "observed") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.evidence[\result.claims[i].evidenceId.id].toolClass === "observation" && \result.claims[i].anchorVerified)))
@@ -771,8 +1230,9 @@ export function assertClaim(
     status: "rejected",
   };
   const evidence = recomputeEvidence(ledger.evidence);
-  const claims = recomputeClaims(evidence, [...ledger.claims, nextClaim]);
-  return { evidence, claims };
+  const baseClaims = recomputeClaims(evidence, [...ledger.claims, nextClaim]);
+  const claims = applyDefeasibleAttacks(baseClaims, ledger.attacks);
+  return { evidence, claims, attacks: ledger.attacks };
 }
 
 export function supersedeClaim(
@@ -786,12 +1246,15 @@ export function supersedeClaim(
 ): Ledger {
   //@ requires forall(i, 0 <= i && i < ledger.evidence.length ==> ledger.evidence[i].id === i)
   //@ requires forall(i, 0 <= i && i < ledger.claims.length ==> ledger.claims[i].id === i)
+  //@ requires forall(i, 0 <= i && i < ledger.attacks.length ==> ledger.attacks[i].id === i)
   //@ requires supersedeLinksSymmetric(ledger.claims)
   //@ ensures forall(i, 0 <= i && i < \result.evidence.length ==> \result.evidence[i].id === i)
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> \result.claims[i].id === i)
+  //@ ensures forall(i, 0 <= i && i < \result.attacks.length ==> \result.attacks[i].id === i)
   //@ ensures supersedeLinksSymmetric(\result.claims)
   //@ ensures \result.evidence.length === ledger.evidence.length
   //@ ensures \result.claims.length === ledger.claims.length + 1
+  //@ ensures \result.attacks.length === ledger.attacks.length
   //@ ensures forall(i, 0 <= i && i < \result.evidence.length ==> (isEvidenceHealthy(\result.evidence[i]) ==> forall(j, 0 <= j && j < \result.evidence[i].derivedFrom.length ==> (0 <= \result.evidence[i].derivedFrom[j] && \result.evidence[i].derivedFrom[j] < i && isEvidenceHealthy(\result.evidence[\result.evidence[i].derivedFrom[j]])))))
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> (\result.claims[i].effectiveKind === "marked" ==> \result.claims[i].status !== "certified"))
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "observed") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.evidence[\result.claims[i].evidenceId.id].toolClass === "observation" && \result.claims[i].anchorVerified)))
@@ -850,19 +1313,23 @@ export function supersedeClaim(
   };
   updatedClaims.push(replacement);
   const evidence = recomputeEvidence(ledger.evidence);
-  const claims = recomputeClaims(evidence, updatedClaims);
-  return { evidence, claims };
+  const baseClaims = recomputeClaims(evidence, updatedClaims);
+  const claims = applyDefeasibleAttacks(baseClaims, ledger.attacks);
+  return { evidence, claims, attacks: ledger.attacks };
 }
 
 export function retractClaim(ledger: Ledger, claimId: number): Ledger {
   //@ requires forall(i, 0 <= i && i < ledger.evidence.length ==> ledger.evidence[i].id === i)
   //@ requires forall(i, 0 <= i && i < ledger.claims.length ==> ledger.claims[i].id === i)
+  //@ requires forall(i, 0 <= i && i < ledger.attacks.length ==> ledger.attacks[i].id === i)
   //@ requires supersedeLinksSymmetric(ledger.claims)
   //@ ensures forall(i, 0 <= i && i < \result.evidence.length ==> \result.evidence[i].id === i)
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> \result.claims[i].id === i)
+  //@ ensures forall(i, 0 <= i && i < \result.attacks.length ==> \result.attacks[i].id === i)
   //@ ensures supersedeLinksSymmetric(\result.claims)
   //@ ensures \result.evidence.length === ledger.evidence.length
   //@ ensures \result.claims.length === ledger.claims.length
+  //@ ensures \result.attacks.length === ledger.attacks.length
   //@ ensures forall(i, 0 <= i && i < \result.evidence.length ==> (isEvidenceHealthy(\result.evidence[i]) ==> forall(j, 0 <= j && j < \result.evidence[i].derivedFrom.length ==> (0 <= \result.evidence[i].derivedFrom[j] && \result.evidence[i].derivedFrom[j] < i && isEvidenceHealthy(\result.evidence[\result.evidence[i].derivedFrom[j]])))))
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> (\result.claims[i].effectiveKind === "marked" ==> \result.claims[i].status !== "certified"))
   //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "observed") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.evidence[\result.claims[i].evidenceId.id].toolClass === "observation" && \result.claims[i].anchorVerified)))
@@ -901,8 +1368,98 @@ export function retractClaim(ledger: Ledger, claimId: number): Ledger {
     i = i + 1;
   }
   const evidence = recomputeEvidence(ledger.evidence);
-  const claims = recomputeClaims(evidence, updatedClaims);
-  return { evidence, claims };
+  const baseClaims = recomputeClaims(evidence, updatedClaims);
+  const claims = applyDefeasibleAttacks(baseClaims, ledger.attacks);
+  return { evidence, claims, attacks: ledger.attacks };
+}
+
+export function assertAttack(
+  ledger: Ledger,
+  attackerId: number,
+  targetClaimId: number,
+  targetGroupIdx: OptId,
+  kind: AttackKind
+): Ledger {
+  //@ requires forall(i, 0 <= i && i < ledger.evidence.length ==> ledger.evidence[i].id === i)
+  //@ requires forall(i, 0 <= i && i < ledger.claims.length ==> ledger.claims[i].id === i)
+  //@ requires forall(i, 0 <= i && i < ledger.attacks.length ==> ledger.attacks[i].id === i)
+  //@ requires supersedeLinksSymmetric(ledger.claims)
+  //@ ensures forall(i, 0 <= i && i < \result.evidence.length ==> \result.evidence[i].id === i)
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> \result.claims[i].id === i)
+  //@ ensures forall(i, 0 <= i && i < \result.attacks.length ==> \result.attacks[i].id === i)
+  //@ ensures supersedeLinksSymmetric(\result.claims)
+  //@ ensures \result.evidence.length === ledger.evidence.length
+  //@ ensures \result.claims.length === ledger.claims.length
+  //@ ensures \result.attacks.length === ledger.attacks.length + 1
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> (\result.claims[i].effectiveKind === "marked" ==> \result.claims[i].status !== "certified"))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "observed") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.evidence[\result.claims[i].evidenceId.id].toolClass === "observation" && \result.claims[i].anchorVerified)))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "declared") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.evidence[\result.claims[i].evidenceId.id].toolClass !== "compute" && \result.claims[i].anchorVerified)))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "derived") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.evidence[\result.claims[i].evidenceId.id].toolClass === "compute" && \result.claims[i].anchorVerified)))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" || \result.claims[i].status === "inferred") ==> allPremiseGroupsWellFormed(\result.claims[i].premiseGroups, i, \result.claims.length)))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> (((\result.claims[i].status === "certified" || \result.claims[i].status === "inferred") && \result.claims[i].premiseGroups.length > 0) ==> hasHealthyPremiseGroup(\result.claims, \result.claims[i].premiseGroups, i)))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].premiseGroups.length > 0) ==> hasCertifiedPremiseGroup(\result.claims, \result.claims[i].premiseGroups, i)))
+  const nextAttack: AttackRecord = {
+    id: ledger.attacks.length,
+    attackerId,
+    targetClaimId,
+    targetGroupIdx,
+    kind,
+    retracted: false,
+  };
+  const attacks = [...ledger.attacks, nextAttack];
+  const evidence = recomputeEvidence(ledger.evidence);
+  const baseClaims = recomputeClaims(evidence, ledger.claims);
+  const claims = applyDefeasibleAttacks(baseClaims, attacks);
+  return { evidence, claims, attacks };
+}
+
+export function retractAttack(ledger: Ledger, attackId: number): Ledger {
+  //@ requires forall(i, 0 <= i && i < ledger.evidence.length ==> ledger.evidence[i].id === i)
+  //@ requires forall(i, 0 <= i && i < ledger.claims.length ==> ledger.claims[i].id === i)
+  //@ requires forall(i, 0 <= i && i < ledger.attacks.length ==> ledger.attacks[i].id === i)
+  //@ requires supersedeLinksSymmetric(ledger.claims)
+  //@ ensures forall(i, 0 <= i && i < \result.evidence.length ==> \result.evidence[i].id === i)
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> \result.claims[i].id === i)
+  //@ ensures forall(i, 0 <= i && i < \result.attacks.length ==> \result.attacks[i].id === i)
+  //@ ensures supersedeLinksSymmetric(\result.claims)
+  //@ ensures \result.evidence.length === ledger.evidence.length
+  //@ ensures \result.claims.length === ledger.claims.length
+  //@ ensures \result.attacks.length === ledger.attacks.length
+  //@ ensures (0 <= attackId && attackId < \result.attacks.length) ==> \result.attacks[attackId].retracted
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> (\result.claims[i].effectiveKind === "marked" ==> \result.claims[i].status !== "certified"))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "observed") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.evidence[\result.claims[i].evidenceId.id].toolClass === "observation" && \result.claims[i].anchorVerified)))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "declared") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.evidence[\result.claims[i].evidenceId.id].toolClass !== "compute" && \result.claims[i].anchorVerified)))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].effectiveKind === "derived") ==> (evidenceUsable(\result.evidence, \result.claims[i].evidenceId) && \result.evidence[\result.claims[i].evidenceId.id].toolClass === "compute" && \result.claims[i].anchorVerified)))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" || \result.claims[i].status === "inferred") ==> allPremiseGroupsWellFormed(\result.claims[i].premiseGroups, i, \result.claims.length)))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> (((\result.claims[i].status === "certified" || \result.claims[i].status === "inferred") && \result.claims[i].premiseGroups.length > 0) ==> hasHealthyPremiseGroup(\result.claims, \result.claims[i].premiseGroups, i)))
+  //@ ensures forall(i, 0 <= i && i < \result.claims.length ==> ((\result.claims[i].status === "certified" && \result.claims[i].premiseGroups.length > 0) ==> hasCertifiedPremiseGroup(\result.claims, \result.claims[i].premiseGroups, i)))
+  const updatedAttacks: AttackRecord[] = [];
+  let i = 0;
+  while (i < ledger.attacks.length) {
+    //@ invariant 0 <= i && i <= ledger.attacks.length
+    //@ invariant updatedAttacks.length === i
+    //@ invariant forall(k, 0 <= k && k < i ==> updatedAttacks[k].id === k)
+    //@ invariant (0 <= attackId && attackId < i) ==> updatedAttacks[attackId].retracted
+    //@ decreases ledger.attacks.length - i
+    const a = ledger.attacks[i];
+    if (i === attackId) {
+      updatedAttacks.push({
+        id: a.id,
+        attackerId: a.attackerId,
+        targetClaimId: a.targetClaimId,
+        targetGroupIdx: a.targetGroupIdx,
+        kind: a.kind,
+        retracted: true,
+      });
+    } else {
+      updatedAttacks.push(a);
+    }
+    i = i + 1;
+  }
+  const evidence = recomputeEvidence(ledger.evidence);
+  const baseClaims = recomputeClaims(evidence, ledger.claims);
+  const claims = applyDefeasibleAttacks(baseClaims, updatedAttacks);
+  return { evidence, claims, attacks: updatedAttacks };
 }
 
 // ---------------------------------------------------------------------------
@@ -930,7 +1487,7 @@ export function countActiveByKind(claims: ClaimRecord[], target: ClaimKind): num
 
 export function summarizeLedger(claims: ClaimRecord[]): LedgerSummary {
   //@ ensures \result.observed + \result.declared + \result.derived + \result.marked === \result.totalActive
-  //@ ensures \result.certified + \result.inferred + \result.unverified + \result.premiseFailed + \result.rejected + \result.retracted === \result.totalActive
+  //@ ensures \result.certified + \result.inferred + \result.contested + \result.defeated + \result.unverified + \result.premiseFailed + \result.rejected + \result.retracted === \result.totalActive
   //@ ensures \result.totalActive + \result.superseded === claims.length
   //@ ensures \result.hasFailures === (\result.unverified + \result.premiseFailed + \result.rejected > 0)
   let observed = 0;
@@ -939,6 +1496,8 @@ export function summarizeLedger(claims: ClaimRecord[]): LedgerSummary {
   let marked = 0;
   let certified = 0;
   let inferred = 0;
+  let contested = 0;
+  let defeated = 0;
   let unverified = 0;
   let premiseFailed = 0;
   let rejected = 0;
@@ -950,9 +1509,9 @@ export function summarizeLedger(claims: ClaimRecord[]): LedgerSummary {
   while (i < claims.length) {
     //@ invariant 0 <= i && i <= claims.length
     //@ invariant observed >= 0 && declared >= 0 && derived >= 0 && marked >= 0
-    //@ invariant certified >= 0 && inferred >= 0 && unverified >= 0 && premiseFailed >= 0 && rejected >= 0 && superseded >= 0 && retracted >= 0 && totalActive >= 0
+    //@ invariant certified >= 0 && inferred >= 0 && contested >= 0 && defeated >= 0 && unverified >= 0 && premiseFailed >= 0 && rejected >= 0 && superseded >= 0 && retracted >= 0 && totalActive >= 0
     //@ invariant observed + declared + derived + marked === totalActive
-    //@ invariant certified + inferred + unverified + premiseFailed + rejected + retracted === totalActive
+    //@ invariant certified + inferred + contested + defeated + unverified + premiseFailed + rejected + retracted === totalActive
     //@ invariant totalActive + superseded === i
     //@ decreases claims.length - i
     const c = claims[i];
@@ -967,6 +1526,8 @@ export function summarizeLedger(claims: ClaimRecord[]): LedgerSummary {
 
       if (c.status === "certified") certified = certified + 1;
       else if (c.status === "inferred") inferred = inferred + 1;
+      else if (c.status === "contested") contested = contested + 1;
+      else if (c.status === "defeated") defeated = defeated + 1;
       else if (c.status === "unverified") unverified = unverified + 1;
       else if (c.status === "premise_failed") premiseFailed = premiseFailed + 1;
       else if (c.status === "rejected") rejected = rejected + 1;
@@ -982,6 +1543,8 @@ export function summarizeLedger(claims: ClaimRecord[]): LedgerSummary {
     marked,
     certified,
     inferred,
+    contested,
+    defeated,
     unverified,
     premiseFailed,
     rejected,

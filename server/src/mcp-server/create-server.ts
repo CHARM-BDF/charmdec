@@ -33,7 +33,7 @@ import type {
   RepairMode,
 } from "../types.js";
 
-function parseIndex(raw: unknown, prefix: "E" | "C"): number | null {
+function parseIndex(raw: unknown, prefix: "E" | "C" | "A"): number | null {
   if (typeof raw === "number" && Number.isInteger(raw) && raw >= 0) return raw;
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim().replace(/^\[|\]$/g, "");
@@ -347,15 +347,49 @@ export const CHARMDEC_MCP_TOOL_LIST = [
     },
   },
   {
+    name: "charmdec_assert_attack",
+    description:
+      "Assert a defeasible attack edge (`rebuts` a claim -> contested, or `undercuts` a claim / specific premiseGroup -> defeated with automatic grounded-extension reinstatement). Broadcasts live to the UI.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspaceId: { type: "string" },
+        attackerId: {
+          type: "string",
+          description: "Claim launching the attack (e.g. 'C2')",
+        },
+        targetClaimId: {
+          type: "string",
+          description: "Claim being attacked (e.g. 'C1')",
+        },
+        kind: {
+          type: "string",
+          enum: ["rebuts", "undercuts"],
+          description: "'rebuts' contests the target claim; 'undercuts' defeats its inference (or a specific premiseGroup).",
+        },
+        targetGroupIdx: {
+          type: "number",
+          description: "Optional 0-based premiseGroup index on targetClaimId (for targeted undercuts; omit to target the whole claim).",
+        },
+        reasoning: {
+          type: "string",
+          description: "Concise scientific/clinical explanation of the conflict or undercutting condition.",
+        },
+      },
+      required: ["workspaceId", "attackerId", "targetClaimId", "kind"],
+    },
+  },
+  {
     name: "charmdec_retract",
     description:
-      "Retract an evidence item (`E#`) or claim (`C#`), cascading Rule 5 across the verified ledger and updating the live UI.",
+      "Retract an evidence item (`E#`), claim (`C#`), or attack (`A#`), cascading Rule 5 and defeasible reinstatement across the verified ledger and updating the live UI.",
     inputSchema: {
       type: "object",
       properties: {
         workspaceId: { type: "string" },
         evidenceId: { type: "string" },
         claimId: { type: "string" },
+        attackId: { type: "string" },
       },
       required: ["workspaceId"],
     },
@@ -573,12 +607,25 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
           );
           const openAnnotations = snap.annotations.filter(a => a.status === "open");
 
+          const attacks = snap.attacks.map(a => ({
+            label: a.label,
+            id: a.id,
+            attacker: a.attackerLabel,
+            target: a.targetLabel,
+            targetGroupIdx: a.targetGroupIdx.tag === "present" ? a.targetGroupIdx.id : null,
+            kind: a.kind,
+            active: a.active,
+            retracted: a.retracted,
+            reasoning: a.meta.reasoning,
+          }));
+
           return ok({
             workspace: snap.workspace,
             summary: snap.summary,
             evidence,
             failedOrEmptyEvidence,
             claims,
+            attacks,
             views: snap.views.map(v => ({
               id: v.id,
               slug: v.slug,
@@ -942,16 +989,57 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
           return ok({ view });
         }
 
+        case "charmdec_assert_attack": {
+          const wsId = resolveWorkspaceId();
+          if (!wsId) return fail("Workspace ID is required.");
+          const attackerId = parseIndex(args.attackerId, "C");
+          const targetClaimId = parseIndex(args.targetClaimId, "C");
+          const kind = args.kind as "rebuts" | "undercuts";
+          if (attackerId === null || targetClaimId === null || attackerId === targetClaimId) {
+            return fail("Provide distinct attackerId and targetClaimId (e.g. 'C2', 'C1').");
+          }
+          if (kind !== "rebuts" && kind !== "undercuts") {
+            return fail("kind must be 'rebuts' or 'undercuts'.");
+          }
+          const targetGroupIdx =
+            typeof args.targetGroupIdx === "number" && Number.isInteger(args.targetGroupIdx)
+              ? args.targetGroupIdx
+              : null;
+          const saved = store.assertAttack(wsId, {
+            attackerId,
+            targetClaimId,
+            targetGroupIdx,
+            kind,
+            reasoning: args.reasoning ? String(args.reasoning) : undefined,
+          });
+          bus.emitChange(wsId, `attack_asserted:A${saved.attackId + 1}`);
+          const targetRec = saved.ledger.claims[targetClaimId];
+          return ok({
+            attack: {
+              label: `A${saved.attackId + 1}`,
+              attackId: saved.attackId,
+              attacker: `C${attackerId + 1}`,
+              target: `C${targetClaimId + 1}`,
+              targetGroupIdx,
+              kind,
+            },
+            targetStatus: targetRec?.status,
+            summary: summarizeLedger(saved.ledger.claims),
+          });
+        }
+
         case "charmdec_retract": {
           const wsId = resolveWorkspaceId();
           if (!wsId) return fail("Workspace ID is required.");
           const evIdx = parseIndex(args.evidenceId, "E");
           const clIdx = parseIndex(args.claimId, "C");
-          if (evIdx === null && clIdx === null) {
-            return fail("Provide either evidenceId (e.g. 'E1') or claimId (e.g. 'C1').");
+          const atkIdx = parseIndex(args.attackId, "A");
+          if (evIdx === null && clIdx === null && atkIdx === null) {
+            return fail("Provide evidenceId ('E1'), claimId ('C1'), or attackId ('A1').");
           }
           if (evIdx !== null) store.retractEvidence(wsId, evIdx);
           if (clIdx !== null) store.retractClaim(wsId, clIdx);
+          if (atkIdx !== null) store.retractAttack(wsId, atkIdx);
           bus.emitChange(wsId, "retracted");
           return ok({ summary: summarizeLedger(store.getLedger(wsId).claims) });
         }

@@ -26,6 +26,19 @@ module ledger_contracts {
 
   type ClaimStatus = str
 
+  type AttackKind = str
+
+  type AttackRecord = {
+    id: int,
+    attackerId: int,
+    targetClaimId: int,
+    targetGroupIdx: OptId,
+    kind: AttackKind,
+    retracted: bool,
+  }
+
+  type TriState = str
+
   type ClaimRecord = {
     id: int,
     claimedKind: ClaimKind,
@@ -43,6 +56,7 @@ module ledger_contracts {
   type Ledger = {
     evidence: List[EvidenceRecord],
     claims: List[ClaimRecord],
+    attacks: List[AttackRecord],
   }
 
   type LedgerSummary = {
@@ -52,6 +66,8 @@ module ledger_contracts {
     marked: int,
     certified: int,
     inferred: int,
+    contested: int,
+    defeated: int,
     unverified: int,
     premiseFailed: int,
     rejected: int,
@@ -62,24 +78,34 @@ module ledger_contracts {
   }
 
   pure def isFailingStatus(s: ClaimStatus): bool =
-    ((((s == "rejected") or (s == "unverified")) or (s == "premise_failed")) or (s == "retracted"))
+    (((((s == "rejected") or (s == "unverified")) or (s == "premise_failed")) or (s == "retracted")) or (s == "defeated"))
 
   pure def isFailingStatus_ensures(s: ClaimStatus, res: bool): bool =
-    ((res == ((((s == "rejected") or (s == "unverified")) or (s == "premise_failed")) or (s == "retracted"))))
+    ((res == (((((s == "rejected") or (s == "unverified")) or (s == "premise_failed")) or (s == "retracted")) or (s == "defeated"))))
 
   // Nondeterministic oracle: ALL return values permitted by isFailingStatus's LemmaScript contract
   pure def isFailingStatus_valid(s: ClaimStatus): Set[bool] =
     Set(true, false).filter(_r => isFailingStatus_ensures(s, _r))
 
   pure def isBrokenPremiseStatus(s: ClaimStatus): bool =
-    (((((s == "rejected") or (s == "unverified")) or (s == "premise_failed")) or (s == "retracted")) or (s == "superseded"))
+    ((((((s == "rejected") or (s == "unverified")) or (s == "premise_failed")) or (s == "retracted")) or (s == "superseded")) or (s == "defeated"))
 
   pure def isBrokenPremiseStatus_ensures(s: ClaimStatus, res: bool): bool =
-    ((res == (((((s == "rejected") or (s == "unverified")) or (s == "premise_failed")) or (s == "retracted")) or (s == "superseded"))))
+    ((res == ((((((s == "rejected") or (s == "unverified")) or (s == "premise_failed")) or (s == "retracted")) or (s == "superseded")) or (s == "defeated"))))
 
   // Nondeterministic oracle: ALL return values permitted by isBrokenPremiseStatus's LemmaScript contract
   pure def isBrokenPremiseStatus_valid(s: ClaimStatus): Set[bool] =
     Set(true, false).filter(_r => isBrokenPremiseStatus_ensures(s, _r))
+
+  pure def isStandingStatus(s: ClaimStatus): bool =
+    (((s == "certified") or (s == "inferred")) or (s == "contested"))
+
+  pure def isStandingStatus_ensures(s: ClaimStatus, res: bool): bool =
+    ((res == (((s == "certified") or (s == "inferred")) or (s == "contested"))))
+
+  // Nondeterministic oracle: ALL return values permitted by isStandingStatus's LemmaScript contract
+  pure def isStandingStatus_valid(s: ClaimStatus): Set[bool] =
+    Set(true, false).filter(_r => isStandingStatus_ensures(s, _r))
 
   pure def isActiveStatus(s: ClaimStatus): bool =
     (s != "superseded")
@@ -270,10 +296,10 @@ module ledger_contracts {
     Set(true, false).filter(_r => isGroupHealthy_ensures(claims, grp, selfId, _r))
 
   pure def isGroupCertified(claims: List[ClaimRecord], grp: List[int], selfId: int): bool =
-    grp.indices().forall(j => (((((0 <= grp[j]) and (grp[j] < selfId)) and (grp[j] < claims.length())) and not(isBrokenPremiseStatus(claims[grp[j]].status))) and (claims[grp[j]].status != "inferred")))
+    grp.indices().forall(j => ((((((0 <= grp[j]) and (grp[j] < selfId)) and (grp[j] < claims.length())) and not(isBrokenPremiseStatus(claims[grp[j]].status))) and (claims[grp[j]].status != "inferred")) and (claims[grp[j]].status != "contested")))
 
   pure def isGroupCertified_ensures(claims: List[ClaimRecord], grp: List[int], selfId: int, res: bool): bool =
-    ((res == grp.indices().forall(j => (((((0 <= grp[j]) and (grp[j] < selfId)) and (grp[j] < claims.length())) and not(isBrokenPremiseStatus(claims[grp[j]].status))) and (claims[grp[j]].status != "inferred")))))
+    ((res == grp.indices().forall(j => ((((((0 <= grp[j]) and (grp[j] < selfId)) and (grp[j] < claims.length())) and not(isBrokenPremiseStatus(claims[grp[j]].status))) and (claims[grp[j]].status != "inferred")) and (claims[grp[j]].status != "contested")))))
 
   // Nondeterministic oracle: ALL return values permitted by isGroupCertified's LemmaScript contract
   pure def isGroupCertified_valid(claims: List[ClaimRecord], grp: List[int], selfId: int): Set[bool] =
@@ -339,11 +365,12 @@ module ledger_contracts {
   pure def propagateClaimStatus_ensures(localStatus: ClaimStatus, premisesOrdered: bool, anyBrokenPremise: bool, anyInferredPremise: bool, res: ClaimStatus): bool =
     ((((localStatus == "superseded") or (localStatus == "retracted")) implies (res == localStatus))) and
     (((((localStatus != "superseded") and (localStatus != "retracted")) and not(premisesOrdered)) implies (res == "rejected"))) and
-    ((((((localStatus != "superseded") and (localStatus != "retracted")) and premisesOrdered) and ((localStatus == "rejected") or (localStatus == "unverified"))) implies (res == localStatus))) and
-    (((((((localStatus != "superseded") and (localStatus != "retracted")) and premisesOrdered) and ((localStatus == "certified") or (localStatus == "inferred"))) and anyBrokenPremise) implies (res == "premise_failed"))) and
+    ((((((localStatus != "superseded") and (localStatus != "retracted")) and premisesOrdered) and (((localStatus == "rejected") or (localStatus == "unverified")) or (localStatus == "defeated"))) implies (res == localStatus))) and
+    (((((((localStatus != "superseded") and (localStatus != "retracted")) and premisesOrdered) and (((localStatus == "certified") or (localStatus == "inferred")) or (localStatus == "contested"))) and anyBrokenPremise) implies (res == "premise_failed"))) and
     ((((((localStatus == "certified") and premisesOrdered) and not(anyBrokenPremise)) and anyInferredPremise) implies (res == "inferred"))) and
     ((((((localStatus == "certified") and premisesOrdered) and not(anyBrokenPremise)) and not(anyInferredPremise)) implies (res == "certified"))) and
     (((((localStatus == "inferred") and premisesOrdered) and not(anyBrokenPremise)) implies (res == "inferred"))) and
+    (((((localStatus == "contested") and premisesOrdered) and not(anyBrokenPremise)) implies (res == "contested"))) and
     ((((localStatus == "premise_failed") and premisesOrdered) implies (res == "premise_failed")))
 
   pure def recomputeEvidence_requires(evidence: List[EvidenceRecord]): bool =
@@ -368,6 +395,7 @@ module ledger_contracts {
     (res.indices().forall(i => (res[i].premiseGroups == claims[i].premiseGroups))) and
     (res.indices().forall(i => (res[i].supersedes == claims[i].supersedes))) and
     (res.indices().forall(i => (res[i].supersededBy == claims[i].supersededBy))) and
+    (res.indices().forall(i => (res[i].status != "contested"))) and
     (res.indices().forall(i => ((res[i].effectiveKind == "marked") implies (res[i].status != "certified")))) and
     (res.indices().forall(i => (((res[i].status == "certified") and (res[i].effectiveKind == "observed")) implies ((evidenceUsable(evidence, res[i].evidenceId) and (evidence[OptId_id(res[i].evidenceId)].toolClass == "observation")) and res[i].anchorVerified)))) and
     (res.indices().forall(i => (((res[i].status == "certified") and (res[i].effectiveKind == "declared")) implies ((evidenceUsable(evidence, res[i].evidenceId) and (evidence[OptId_id(res[i].evidenceId)].toolClass != "compute")) and res[i].anchorVerified)))) and
@@ -376,20 +404,149 @@ module ledger_contracts {
     (res.indices().forall(i => ((((res[i].status == "certified") or (res[i].status == "inferred")) and (res[i].premiseGroups.length() > 0)) implies hasHealthyPremiseGroup(res, res[i].premiseGroups, i)))) and
     (res.indices().forall(i => (((res[i].status == "certified") and (res[i].premiseGroups.length() > 0)) implies hasCertifiedPremiseGroup(res, res[i].premiseGroups, i))))
 
+  pure def attackIdsFrom_requires(attacks: List[AttackRecord], idx: int): bool =
+    ((0 <= idx)) and ((idx <= attacks.length()))
+
+  pure def attackIdsFrom(attacks: List[AttackRecord], idx: int): bool =
+    idx.to((attacks.length() - 1)).forall(i => (attacks[i].id == i))
+
+  pure def attackIdsFrom_ensures(attacks: List[AttackRecord], idx: int, res: bool): bool =
+    ((res == idx.to((attacks.length() - 1)).forall(i => (attacks[i].id == i))))
+
+  // Nondeterministic oracle: ALL return values permitted by attackIdsFrom's LemmaScript contract
+  pure def attackIdsFrom_valid(attacks: List[AttackRecord], idx: int): Set[bool] =
+    Set(true, false).filter(_r => attackIdsFrom_ensures(attacks, idx, _r))
+
+  pure def attackIdsWellFormed(attacks: List[AttackRecord]): bool =
+    attacks.indices().forall(i => (attacks[i].id == i))
+
+  pure def attackIdsWellFormed_ensures(attacks: List[AttackRecord], res: bool): bool =
+    ((res == attacks.indices().forall(i => (attacks[i].id == i))))
+
+  // Nondeterministic oracle: ALL return values permitted by attackIdsWellFormed's LemmaScript contract
+  pure def attackIdsWellFormed_valid(attacks: List[AttackRecord]): Set[bool] =
+    Set(true, false).filter(_r => attackIdsWellFormed_ensures(attacks, _r))
+
+  pure def attackTargetsUndercut(a: AttackRecord, targetClaimId: int, groupIdx: OptId, claimCount: int): bool =
+    ((((((not(a.retracted) and (a.kind == "undercuts")) and (a.targetClaimId == targetClaimId)) and (0 <= a.attackerId)) and (a.attackerId < claimCount)) and (a.attackerId != targetClaimId)) and (OptId_is_absent(a.targetGroupIdx) or (OptId_is_present(groupIdx) and (OptId_id(a.targetGroupIdx) == OptId_id(groupIdx)))))
+
+  pure def attackTargetsUndercut_ensures(a: AttackRecord, targetClaimId: int, groupIdx: OptId, claimCount: int, res: bool): bool =
+    ((res == ((((((not(a.retracted) and (a.kind == "undercuts")) and (a.targetClaimId == targetClaimId)) and (0 <= a.attackerId)) and (a.attackerId < claimCount)) and (a.attackerId != targetClaimId)) and (OptId_is_absent(a.targetGroupIdx) or (OptId_is_present(groupIdx) and (OptId_id(a.targetGroupIdx) == OptId_id(groupIdx)))))))
+
+  // Nondeterministic oracle: ALL return values permitted by attackTargetsUndercut's LemmaScript contract
+  pure def attackTargetsUndercut_valid(a: AttackRecord, targetClaimId: int, groupIdx: OptId, claimCount: int): Set[bool] =
+    Set(true, false).filter(_r => attackTargetsUndercut_ensures(a, targetClaimId, groupIdx, claimCount, _r))
+
+  pure def attackTargetsRebut(a: AttackRecord, targetClaimId: int, claimCount: int): bool =
+    (((((not(a.retracted) and (a.kind == "rebuts")) and (a.targetClaimId == targetClaimId)) and (0 <= a.attackerId)) and (a.attackerId < claimCount)) and (a.attackerId != targetClaimId))
+
+  pure def attackTargetsRebut_ensures(a: AttackRecord, targetClaimId: int, claimCount: int, res: bool): bool =
+    ((res == (((((not(a.retracted) and (a.kind == "rebuts")) and (a.targetClaimId == targetClaimId)) and (0 <= a.attackerId)) and (a.attackerId < claimCount)) and (a.attackerId != targetClaimId))))
+
+  // Nondeterministic oracle: ALL return values permitted by attackTargetsRebut's LemmaScript contract
+  pure def attackTargetsRebut_valid(a: AttackRecord, targetClaimId: int, claimCount: int): Set[bool] =
+    Set(true, false).filter(_r => attackTargetsRebut_ensures(a, targetClaimId, claimCount, _r))
+
+  pure def hasInUndercutter(attacks: List[AttackRecord], states: List[TriState], targetClaimId: int, groupIdx: OptId): bool =
+    attacks.indices().exists(i => (attackTargetsUndercut(attacks[i], targetClaimId, groupIdx, states.length())) and ((states[attacks[i].attackerId] == "in")))
+
+  pure def hasInUndercutter_ensures(attacks: List[AttackRecord], states: List[TriState], targetClaimId: int, groupIdx: OptId, res: bool): bool =
+    ((res == attacks.indices().exists(i => (attackTargetsUndercut(attacks[i], targetClaimId, groupIdx, states.length())) and ((states[attacks[i].attackerId] == "in")))))
+
+  // Nondeterministic oracle: ALL return values permitted by hasInUndercutter's LemmaScript contract
+  pure def hasInUndercutter_valid(attacks: List[AttackRecord], states: List[TriState], targetClaimId: int, groupIdx: OptId): Set[bool] =
+    Set(true, false).filter(_r => hasInUndercutter_ensures(attacks, states, targetClaimId, groupIdx, _r))
+
+  pure def allUndercuttersOut(attacks: List[AttackRecord], states: List[TriState], targetClaimId: int, groupIdx: OptId): bool =
+    attacks.indices().forall(i => (attackTargetsUndercut(attacks[i], targetClaimId, groupIdx, states.length()) implies (states[attacks[i].attackerId] == "out")))
+
+  pure def allUndercuttersOut_ensures(attacks: List[AttackRecord], states: List[TriState], targetClaimId: int, groupIdx: OptId, res: bool): bool =
+    ((res == attacks.indices().forall(i => (attackTargetsUndercut(attacks[i], targetClaimId, groupIdx, states.length()) implies (states[attacks[i].attackerId] == "out")))))
+
+  // Nondeterministic oracle: ALL return values permitted by allUndercuttersOut's LemmaScript contract
+  pure def allUndercuttersOut_valid(attacks: List[AttackRecord], states: List[TriState], targetClaimId: int, groupIdx: OptId): Set[bool] =
+    Set(true, false).filter(_r => allUndercuttersOut_ensures(attacks, states, targetClaimId, groupIdx, _r))
+
+  pure def hasInRebutter(attacks: List[AttackRecord], states: List[TriState], targetClaimId: int): bool =
+    attacks.indices().exists(i => (attackTargetsRebut(attacks[i], targetClaimId, states.length())) and ((states[attacks[i].attackerId] == "in")))
+
+  pure def hasInRebutter_ensures(attacks: List[AttackRecord], states: List[TriState], targetClaimId: int, res: bool): bool =
+    ((res == attacks.indices().exists(i => (attackTargetsRebut(attacks[i], targetClaimId, states.length())) and ((states[attacks[i].attackerId] == "in")))))
+
+  // Nondeterministic oracle: ALL return values permitted by hasInRebutter's LemmaScript contract
+  pure def hasInRebutter_valid(attacks: List[AttackRecord], states: List[TriState], targetClaimId: int): Set[bool] =
+    Set(true, false).filter(_r => hasInRebutter_ensures(attacks, states, targetClaimId, _r))
+
+  pure def allPremisesIn(states: List[TriState], grp: List[int], selfId: int): bool =
+    grp.indices().forall(j => ((((0 <= grp[j]) and (grp[j] < selfId)) and (grp[j] < states.length())) and (states[grp[j]] == "in")))
+
+  pure def allPremisesIn_ensures(states: List[TriState], grp: List[int], selfId: int, res: bool): bool =
+    ((res == grp.indices().forall(j => ((((0 <= grp[j]) and (grp[j] < selfId)) and (grp[j] < states.length())) and (states[grp[j]] == "in")))))
+
+  // Nondeterministic oracle: ALL return values permitted by allPremisesIn's LemmaScript contract
+  pure def allPremisesIn_valid(states: List[TriState], grp: List[int], selfId: int): Set[bool] =
+    Set(true, false).filter(_r => allPremisesIn_ensures(states, grp, selfId, _r))
+
+  pure def anyPremiseOut(states: List[TriState], grp: List[int], selfId: int): bool =
+    grp.indices().exists(j => (((((grp[j] < 0) or (grp[j] >= selfId)) or (grp[j] >= states.length())) or (states[grp[j]] == "out"))))
+
+  pure def anyPremiseOut_ensures(states: List[TriState], grp: List[int], selfId: int, res: bool): bool =
+    ((res == grp.indices().exists(j => (((((grp[j] < 0) or (grp[j] >= selfId)) or (grp[j] >= states.length())) or (states[grp[j]] == "out"))))))
+
+  // Nondeterministic oracle: ALL return values permitted by anyPremiseOut's LemmaScript contract
+  pure def anyPremiseOut_valid(states: List[TriState], grp: List[int], selfId: int): Set[bool] =
+    Set(true, false).filter(_r => anyPremiseOut_ensures(states, grp, selfId, _r))
+
+  pure def hasInGroupFrom_requires(states: List[TriState], attacks: List[AttackRecord], groups: List[List[int]], selfId: int, gIdx: int): bool =
+    ((0 <= gIdx)) and ((gIdx <= groups.length()))
+
+  pure def allGroupsOutFrom_requires(states: List[TriState], attacks: List[AttackRecord], groups: List[List[int]], selfId: int, gIdx: int): bool =
+    ((0 <= gIdx)) and ((gIdx <= groups.length()))
+
+  pure def hasPremiseInGroupFrom_requires(states: List[TriState], groups: List[List[int]], selfId: int, gIdx: int): bool =
+    ((0 <= gIdx)) and ((gIdx <= groups.length()))
+
+  pure def hasCertifiedNonUndercutGroupFrom_requires(claims: List[ClaimRecord], attacks: List[AttackRecord], states: List[TriState], groups: List[List[int]], selfId: int, gIdx: int): bool =
+    ((0 <= gIdx)) and ((gIdx <= groups.length()))
+
+  pure def hasHealthyNonUndercutGroupFrom_requires(claims: List[ClaimRecord], attacks: List[AttackRecord], states: List[TriState], groups: List[List[int]], selfId: int, gIdx: int): bool =
+    ((0 <= gIdx)) and ((gIdx <= groups.length()))
+
+  pure def applyDefeasibleAttacks_requires(baseClaims: List[ClaimRecord], attacks: List[AttackRecord]): bool =
+    (baseClaims.indices().forall(i => (baseClaims[i].id == i))) and (baseClaims.indices().forall(i => (baseClaims[i].status != "contested"))) and (baseClaims.indices().forall(i => ((((baseClaims[i].status == "certified") or (baseClaims[i].status == "inferred")) and (baseClaims[i].premiseGroups.length() > 0)) implies hasHealthyPremiseGroup(baseClaims, baseClaims[i].premiseGroups, i)))) and (baseClaims.indices().forall(i => (((baseClaims[i].status == "certified") and (baseClaims[i].premiseGroups.length() > 0)) implies hasCertifiedPremiseGroup(baseClaims, baseClaims[i].premiseGroups, i))))
+
+  pure def applyDefeasibleAttacks_ensures(baseClaims: List[ClaimRecord], attacks: List[AttackRecord], res: List[ClaimRecord]): bool =
+    ((res.length() == baseClaims.length())) and
+    (res.indices().forall(i => (res[i].id == i))) and
+    (res.indices().forall(i => (res[i].claimedKind == baseClaims[i].claimedKind))) and
+    (res.indices().forall(i => (res[i].effectiveKind == baseClaims[i].effectiveKind))) and
+    (res.indices().forall(i => (res[i].evidenceId == baseClaims[i].evidenceId))) and
+    (res.indices().forall(i => (res[i].anchorVerified == baseClaims[i].anchorVerified))) and
+    (res.indices().forall(i => (res[i].premiseGroups == baseClaims[i].premiseGroups))) and
+    (res.indices().forall(i => (res[i].supersedes == baseClaims[i].supersedes))) and
+    (res.indices().forall(i => (res[i].supersededBy == baseClaims[i].supersededBy))) and
+    (res.indices().forall(i => ((res[i].status == "certified") implies (baseClaims[i].status == "certified")))) and
+    (res.indices().forall(i => ((((res[i].status == "certified") or (res[i].status == "inferred")) or (res[i].status == "contested")) implies ((baseClaims[i].status == "certified") or (baseClaims[i].status == "inferred"))))) and
+    (res.indices().forall(i => ((((res[i].status == "certified") or (res[i].status == "inferred")) and (res[i].premiseGroups.length() > 0)) implies hasHealthyPremiseGroup(res, res[i].premiseGroups, i)))) and
+    (res.indices().forall(i => (((res[i].status == "certified") and (res[i].premiseGroups.length() > 0)) implies hasCertifiedPremiseGroup(res, res[i].premiseGroups, i))))
+
   pure def emptyLedger_ensures(res: Ledger): bool =
     ((res.evidence.length() == 0)) and
     ((res.claims.length() == 0)) and
+    ((res.attacks.length() == 0)) and
     (supersedeLinksSymmetric(res.claims))
 
   pure def recordEvidence_requires(ledger: Ledger, toolClass: ToolClass, status: EvidenceStatus, derivedFrom: List[int]): bool =
-    (ledger.evidence.indices().forall(i => (ledger.evidence[i].id == i))) and (ledger.claims.indices().forall(i => (ledger.claims[i].id == i))) and (supersedeLinksSymmetric(ledger.claims))
+    (ledger.evidence.indices().forall(i => (ledger.evidence[i].id == i))) and (ledger.claims.indices().forall(i => (ledger.claims[i].id == i))) and (ledger.attacks.indices().forall(i => (ledger.attacks[i].id == i))) and (supersedeLinksSymmetric(ledger.claims))
 
   pure def recordEvidence_ensures(ledger: Ledger, toolClass: ToolClass, status: EvidenceStatus, derivedFrom: List[int], res: Ledger): bool =
     (res.evidence.indices().forall(i => (res.evidence[i].id == i))) and
     (res.claims.indices().forall(i => (res.claims[i].id == i))) and
+    (res.attacks.indices().forall(i => (res.attacks[i].id == i))) and
     (supersedeLinksSymmetric(res.claims)) and
     ((res.evidence.length() == (ledger.evidence.length() + 1))) and
     ((res.claims.length() == ledger.claims.length())) and
+    ((res.attacks.length() == ledger.attacks.length())) and
     (res.evidence.indices().forall(i => (isEvidenceHealthy(res.evidence[i]) implies res.evidence[i].derivedFrom.indices().forall(j => (((0 <= res.evidence[i].derivedFrom[j]) and (res.evidence[i].derivedFrom[j] < i)) and isEvidenceHealthy(res.evidence[res.evidence[i].derivedFrom[j]])))))) and
     (res.claims.indices().forall(i => ((res.claims[i].effectiveKind == "marked") implies (res.claims[i].status != "certified")))) and
     (res.claims.indices().forall(i => (((res.claims[i].status == "certified") and (res.claims[i].effectiveKind == "observed")) implies ((evidenceUsable(res.evidence, res.claims[i].evidenceId) and (res.evidence[OptId_id(res.claims[i].evidenceId)].toolClass == "observation")) and res.claims[i].anchorVerified)))) and
@@ -400,14 +557,16 @@ module ledger_contracts {
     (res.claims.indices().forall(i => (((res.claims[i].status == "certified") and (res.claims[i].premiseGroups.length() > 0)) implies hasCertifiedPremiseGroup(res.claims, res.claims[i].premiseGroups, i))))
 
   pure def retractEvidence_requires(ledger: Ledger, evidenceId: int): bool =
-    (ledger.evidence.indices().forall(i => (ledger.evidence[i].id == i))) and (ledger.claims.indices().forall(i => (ledger.claims[i].id == i))) and (supersedeLinksSymmetric(ledger.claims))
+    (ledger.evidence.indices().forall(i => (ledger.evidence[i].id == i))) and (ledger.claims.indices().forall(i => (ledger.claims[i].id == i))) and (ledger.attacks.indices().forall(i => (ledger.attacks[i].id == i))) and (supersedeLinksSymmetric(ledger.claims))
 
   pure def retractEvidence_ensures(ledger: Ledger, evidenceId: int, res: Ledger): bool =
     (res.evidence.indices().forall(i => (res.evidence[i].id == i))) and
     (res.claims.indices().forall(i => (res.claims[i].id == i))) and
+    (res.attacks.indices().forall(i => (res.attacks[i].id == i))) and
     (supersedeLinksSymmetric(res.claims)) and
     ((res.evidence.length() == ledger.evidence.length())) and
     ((res.claims.length() == ledger.claims.length())) and
+    ((res.attacks.length() == ledger.attacks.length())) and
     ((((0 <= evidenceId) and (evidenceId < res.evidence.length())) implies not(isEvidenceHealthy(res.evidence[evidenceId])))) and
     (res.evidence.indices().forall(i => (isEvidenceHealthy(res.evidence[i]) implies res.evidence[i].derivedFrom.indices().forall(j => (((0 <= res.evidence[i].derivedFrom[j]) and (res.evidence[i].derivedFrom[j] < i)) and isEvidenceHealthy(res.evidence[res.evidence[i].derivedFrom[j]])))))) and
     (res.claims.indices().forall(i => ((res.claims[i].effectiveKind == "marked") implies (res.claims[i].status != "certified")))) and
@@ -419,14 +578,16 @@ module ledger_contracts {
     (res.claims.indices().forall(i => (((res.claims[i].status == "certified") and (res.claims[i].premiseGroups.length() > 0)) implies hasCertifiedPremiseGroup(res.claims, res.claims[i].premiseGroups, i))))
 
   pure def assertClaim_requires(ledger: Ledger, claimedKind: ClaimKind, evidenceId: OptId, anchorVerified: bool, hasLocator: bool, premiseGroups: List[List[int]]): bool =
-    (ledger.evidence.indices().forall(i => (ledger.evidence[i].id == i))) and (ledger.claims.indices().forall(i => (ledger.claims[i].id == i))) and (supersedeLinksSymmetric(ledger.claims))
+    (ledger.evidence.indices().forall(i => (ledger.evidence[i].id == i))) and (ledger.claims.indices().forall(i => (ledger.claims[i].id == i))) and (ledger.attacks.indices().forall(i => (ledger.attacks[i].id == i))) and (supersedeLinksSymmetric(ledger.claims))
 
   pure def assertClaim_ensures(ledger: Ledger, claimedKind: ClaimKind, evidenceId: OptId, anchorVerified: bool, hasLocator: bool, premiseGroups: List[List[int]], res: Ledger): bool =
     (res.evidence.indices().forall(i => (res.evidence[i].id == i))) and
     (res.claims.indices().forall(i => (res.claims[i].id == i))) and
+    (res.attacks.indices().forall(i => (res.attacks[i].id == i))) and
     (supersedeLinksSymmetric(res.claims)) and
     ((res.evidence.length() == ledger.evidence.length())) and
     ((res.claims.length() == (ledger.claims.length() + 1))) and
+    ((res.attacks.length() == ledger.attacks.length())) and
     (res.evidence.indices().forall(i => (isEvidenceHealthy(res.evidence[i]) implies res.evidence[i].derivedFrom.indices().forall(j => (((0 <= res.evidence[i].derivedFrom[j]) and (res.evidence[i].derivedFrom[j] < i)) and isEvidenceHealthy(res.evidence[res.evidence[i].derivedFrom[j]])))))) and
     (res.claims.indices().forall(i => ((res.claims[i].effectiveKind == "marked") implies (res.claims[i].status != "certified")))) and
     (res.claims.indices().forall(i => (((res.claims[i].status == "certified") and (res.claims[i].effectiveKind == "observed")) implies ((evidenceUsable(res.evidence, res.claims[i].evidenceId) and (res.evidence[OptId_id(res.claims[i].evidenceId)].toolClass == "observation")) and res.claims[i].anchorVerified)))) and
@@ -437,14 +598,16 @@ module ledger_contracts {
     (res.claims.indices().forall(i => (((res.claims[i].status == "certified") and (res.claims[i].premiseGroups.length() > 0)) implies hasCertifiedPremiseGroup(res.claims, res.claims[i].premiseGroups, i))))
 
   pure def supersedeClaim_requires(ledger: Ledger, oldClaimId: int, claimedKind: ClaimKind, evidenceId: OptId, anchorVerified: bool, hasLocator: bool, premiseGroups: List[List[int]]): bool =
-    (ledger.evidence.indices().forall(i => (ledger.evidence[i].id == i))) and (ledger.claims.indices().forall(i => (ledger.claims[i].id == i))) and (supersedeLinksSymmetric(ledger.claims))
+    (ledger.evidence.indices().forall(i => (ledger.evidence[i].id == i))) and (ledger.claims.indices().forall(i => (ledger.claims[i].id == i))) and (ledger.attacks.indices().forall(i => (ledger.attacks[i].id == i))) and (supersedeLinksSymmetric(ledger.claims))
 
   pure def supersedeClaim_ensures(ledger: Ledger, oldClaimId: int, claimedKind: ClaimKind, evidenceId: OptId, anchorVerified: bool, hasLocator: bool, premiseGroups: List[List[int]], res: Ledger): bool =
     (res.evidence.indices().forall(i => (res.evidence[i].id == i))) and
     (res.claims.indices().forall(i => (res.claims[i].id == i))) and
+    (res.attacks.indices().forall(i => (res.attacks[i].id == i))) and
     (supersedeLinksSymmetric(res.claims)) and
     ((res.evidence.length() == ledger.evidence.length())) and
     ((res.claims.length() == (ledger.claims.length() + 1))) and
+    ((res.attacks.length() == ledger.attacks.length())) and
     (res.evidence.indices().forall(i => (isEvidenceHealthy(res.evidence[i]) implies res.evidence[i].derivedFrom.indices().forall(j => (((0 <= res.evidence[i].derivedFrom[j]) and (res.evidence[i].derivedFrom[j] < i)) and isEvidenceHealthy(res.evidence[res.evidence[i].derivedFrom[j]])))))) and
     (res.claims.indices().forall(i => ((res.claims[i].effectiveKind == "marked") implies (res.claims[i].status != "certified")))) and
     (res.claims.indices().forall(i => (((res.claims[i].status == "certified") and (res.claims[i].effectiveKind == "observed")) implies ((evidenceUsable(res.evidence, res.claims[i].evidenceId) and (res.evidence[OptId_id(res.claims[i].evidenceId)].toolClass == "observation")) and res.claims[i].anchorVerified)))) and
@@ -455,15 +618,56 @@ module ledger_contracts {
     (res.claims.indices().forall(i => (((res.claims[i].status == "certified") and (res.claims[i].premiseGroups.length() > 0)) implies hasCertifiedPremiseGroup(res.claims, res.claims[i].premiseGroups, i))))
 
   pure def retractClaim_requires(ledger: Ledger, claimId: int): bool =
-    (ledger.evidence.indices().forall(i => (ledger.evidence[i].id == i))) and (ledger.claims.indices().forall(i => (ledger.claims[i].id == i))) and (supersedeLinksSymmetric(ledger.claims))
+    (ledger.evidence.indices().forall(i => (ledger.evidence[i].id == i))) and (ledger.claims.indices().forall(i => (ledger.claims[i].id == i))) and (ledger.attacks.indices().forall(i => (ledger.attacks[i].id == i))) and (supersedeLinksSymmetric(ledger.claims))
 
   pure def retractClaim_ensures(ledger: Ledger, claimId: int, res: Ledger): bool =
     (res.evidence.indices().forall(i => (res.evidence[i].id == i))) and
     (res.claims.indices().forall(i => (res.claims[i].id == i))) and
+    (res.attacks.indices().forall(i => (res.attacks[i].id == i))) and
     (supersedeLinksSymmetric(res.claims)) and
     ((res.evidence.length() == ledger.evidence.length())) and
     ((res.claims.length() == ledger.claims.length())) and
+    ((res.attacks.length() == ledger.attacks.length())) and
     (res.evidence.indices().forall(i => (isEvidenceHealthy(res.evidence[i]) implies res.evidence[i].derivedFrom.indices().forall(j => (((0 <= res.evidence[i].derivedFrom[j]) and (res.evidence[i].derivedFrom[j] < i)) and isEvidenceHealthy(res.evidence[res.evidence[i].derivedFrom[j]])))))) and
+    (res.claims.indices().forall(i => ((res.claims[i].effectiveKind == "marked") implies (res.claims[i].status != "certified")))) and
+    (res.claims.indices().forall(i => (((res.claims[i].status == "certified") and (res.claims[i].effectiveKind == "observed")) implies ((evidenceUsable(res.evidence, res.claims[i].evidenceId) and (res.evidence[OptId_id(res.claims[i].evidenceId)].toolClass == "observation")) and res.claims[i].anchorVerified)))) and
+    (res.claims.indices().forall(i => (((res.claims[i].status == "certified") and (res.claims[i].effectiveKind == "declared")) implies ((evidenceUsable(res.evidence, res.claims[i].evidenceId) and (res.evidence[OptId_id(res.claims[i].evidenceId)].toolClass != "compute")) and res.claims[i].anchorVerified)))) and
+    (res.claims.indices().forall(i => (((res.claims[i].status == "certified") and (res.claims[i].effectiveKind == "derived")) implies ((evidenceUsable(res.evidence, res.claims[i].evidenceId) and (res.evidence[OptId_id(res.claims[i].evidenceId)].toolClass == "compute")) and res.claims[i].anchorVerified)))) and
+    (res.claims.indices().forall(i => (((res.claims[i].status == "certified") or (res.claims[i].status == "inferred")) implies allPremiseGroupsWellFormed(res.claims[i].premiseGroups, i, res.claims.length())))) and
+    (res.claims.indices().forall(i => ((((res.claims[i].status == "certified") or (res.claims[i].status == "inferred")) and (res.claims[i].premiseGroups.length() > 0)) implies hasHealthyPremiseGroup(res.claims, res.claims[i].premiseGroups, i)))) and
+    (res.claims.indices().forall(i => (((res.claims[i].status == "certified") and (res.claims[i].premiseGroups.length() > 0)) implies hasCertifiedPremiseGroup(res.claims, res.claims[i].premiseGroups, i))))
+
+  pure def assertAttack_requires(ledger: Ledger, attackerId: int, targetClaimId: int, targetGroupIdx: OptId, kind: AttackKind): bool =
+    (ledger.evidence.indices().forall(i => (ledger.evidence[i].id == i))) and (ledger.claims.indices().forall(i => (ledger.claims[i].id == i))) and (ledger.attacks.indices().forall(i => (ledger.attacks[i].id == i))) and (supersedeLinksSymmetric(ledger.claims))
+
+  pure def assertAttack_ensures(ledger: Ledger, attackerId: int, targetClaimId: int, targetGroupIdx: OptId, kind: AttackKind, res: Ledger): bool =
+    (res.evidence.indices().forall(i => (res.evidence[i].id == i))) and
+    (res.claims.indices().forall(i => (res.claims[i].id == i))) and
+    (res.attacks.indices().forall(i => (res.attacks[i].id == i))) and
+    (supersedeLinksSymmetric(res.claims)) and
+    ((res.evidence.length() == ledger.evidence.length())) and
+    ((res.claims.length() == ledger.claims.length())) and
+    ((res.attacks.length() == (ledger.attacks.length() + 1))) and
+    (res.claims.indices().forall(i => ((res.claims[i].effectiveKind == "marked") implies (res.claims[i].status != "certified")))) and
+    (res.claims.indices().forall(i => (((res.claims[i].status == "certified") and (res.claims[i].effectiveKind == "observed")) implies ((evidenceUsable(res.evidence, res.claims[i].evidenceId) and (res.evidence[OptId_id(res.claims[i].evidenceId)].toolClass == "observation")) and res.claims[i].anchorVerified)))) and
+    (res.claims.indices().forall(i => (((res.claims[i].status == "certified") and (res.claims[i].effectiveKind == "declared")) implies ((evidenceUsable(res.evidence, res.claims[i].evidenceId) and (res.evidence[OptId_id(res.claims[i].evidenceId)].toolClass != "compute")) and res.claims[i].anchorVerified)))) and
+    (res.claims.indices().forall(i => (((res.claims[i].status == "certified") and (res.claims[i].effectiveKind == "derived")) implies ((evidenceUsable(res.evidence, res.claims[i].evidenceId) and (res.evidence[OptId_id(res.claims[i].evidenceId)].toolClass == "compute")) and res.claims[i].anchorVerified)))) and
+    (res.claims.indices().forall(i => (((res.claims[i].status == "certified") or (res.claims[i].status == "inferred")) implies allPremiseGroupsWellFormed(res.claims[i].premiseGroups, i, res.claims.length())))) and
+    (res.claims.indices().forall(i => ((((res.claims[i].status == "certified") or (res.claims[i].status == "inferred")) and (res.claims[i].premiseGroups.length() > 0)) implies hasHealthyPremiseGroup(res.claims, res.claims[i].premiseGroups, i)))) and
+    (res.claims.indices().forall(i => (((res.claims[i].status == "certified") and (res.claims[i].premiseGroups.length() > 0)) implies hasCertifiedPremiseGroup(res.claims, res.claims[i].premiseGroups, i))))
+
+  pure def retractAttack_requires(ledger: Ledger, attackId: int): bool =
+    (ledger.evidence.indices().forall(i => (ledger.evidence[i].id == i))) and (ledger.claims.indices().forall(i => (ledger.claims[i].id == i))) and (ledger.attacks.indices().forall(i => (ledger.attacks[i].id == i))) and (supersedeLinksSymmetric(ledger.claims))
+
+  pure def retractAttack_ensures(ledger: Ledger, attackId: int, res: Ledger): bool =
+    (res.evidence.indices().forall(i => (res.evidence[i].id == i))) and
+    (res.claims.indices().forall(i => (res.claims[i].id == i))) and
+    (res.attacks.indices().forall(i => (res.attacks[i].id == i))) and
+    (supersedeLinksSymmetric(res.claims)) and
+    ((res.evidence.length() == ledger.evidence.length())) and
+    ((res.claims.length() == ledger.claims.length())) and
+    ((res.attacks.length() == ledger.attacks.length())) and
+    ((((0 <= attackId) and (attackId < res.attacks.length())) implies res.attacks[attackId].retracted)) and
     (res.claims.indices().forall(i => ((res.claims[i].effectiveKind == "marked") implies (res.claims[i].status != "certified")))) and
     (res.claims.indices().forall(i => (((res.claims[i].status == "certified") and (res.claims[i].effectiveKind == "observed")) implies ((evidenceUsable(res.evidence, res.claims[i].evidenceId) and (res.evidence[OptId_id(res.claims[i].evidenceId)].toolClass == "observation")) and res.claims[i].anchorVerified)))) and
     (res.claims.indices().forall(i => (((res.claims[i].status == "certified") and (res.claims[i].effectiveKind == "declared")) implies ((evidenceUsable(res.evidence, res.claims[i].evidenceId) and (res.evidence[OptId_id(res.claims[i].evidenceId)].toolClass != "compute")) and res.claims[i].anchorVerified)))) and
@@ -496,7 +700,7 @@ module ledger_contracts {
 
   pure def summarizeLedger_ensures(claims: List[ClaimRecord], res: LedgerSummary): bool =
     (((((res.observed + res.declared) + res.derived) + res.marked) == res.totalActive)) and
-    (((((((res.certified + res.inferred) + res.unverified) + res.premiseFailed) + res.rejected) + res.retracted) == res.totalActive)) and
+    (((((((((res.certified + res.inferred) + res.contested) + res.defeated) + res.unverified) + res.premiseFailed) + res.rejected) + res.retracted) == res.totalActive)) and
     (((res.totalActive + res.superseded) == claims.length())) and
     ((res.hasFailures == (((res.unverified + res.premiseFailed) + res.rejected) > 0)))
 

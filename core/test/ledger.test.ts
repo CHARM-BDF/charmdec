@@ -2,12 +2,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   apply,
+  assertAttack,
   assertClaim,
   emptyLedger,
   previewRetractClaimImpact,
   previewRetractEvidenceImpact,
   recordEvidence,
   replayOps,
+  retractAttack,
   retractClaim,
   retractEvidence,
   summarizeLedger,
@@ -329,4 +331,94 @@ test("issue #6: supersedeClaim preserves link symmetry when old claim is already
   // Out-of-range oldClaimId also keeps links absent and symmetric
   l = supersedeClaim(l, 99, "observed", { tag: "present", id: 0 }, true, false, []);
   assert.deepEqual(l.claims[4].supersedes, { tag: "absent" });
+});
+
+test("defeasible attacks: rebuts -> contested + ceiling, undercuts on DNF premiseGroups, 2-level HRT reinstatement, and leaf retraction", () => {
+  let l = emptyLedger();
+  l = recordEvidence(l, "literature", "valid", []); // E0: NHS observational
+  l = recordEvidence(l, "literature", "valid", []); // E1: WHI E+P RCT
+  l = recordEvidence(l, "literature", "valid", []); // E2: WHI mean age 63.4 / 50-59
+  l = recordEvidence(l, "literature", "valid", []); // E3: ELITE <6y RCT
+  l = recordEvidence(l, "compute", "valid", [0]);   // E4: derived compute
+
+  // C0: NHS observational CHD benefit (declared, certified)
+  l = assertClaim(l, "declared", { tag: "present", id: 0 }, true, true, []);
+  // C1: WHI E+P RCT (declared, certified)
+  l = assertClaim(l, "declared", { tag: "present", id: 1 }, true, true, []);
+  // C2: Universal WHI rebuttal claim resting on C1 (marked -> inferred)
+  l = assertClaim(l, "marked", { tag: "absent" }, false, false, [[1]]);
+  // C3: Derived compute over C0 (certified when C0 is certified)
+  l = assertClaim(l, "derived", { tag: "present", id: 4 }, true, false, [[0]]);
+  assert.equal(l.claims[0].status, "certified");
+  assert.equal(l.claims[2].status, "inferred");
+  assert.equal(l.claims[3].status, "certified");
+
+  // C2 rebuts C0 -> C0 becomes contested, C3 caps at inferred (epistemic ceiling over contested!)
+  l = assertAttack(l, 2, 0, { tag: "absent" }, "rebuts");
+  assert.equal(l.claims[0].status, "contested");
+  assert.equal(l.claims[3].status, "inferred");
+
+  // C4: WHI mean age 63.4y undercutter (declared, certified)
+  l = assertClaim(l, "declared", { tag: "present", id: 2 }, true, true, []);
+  // C4 undercuts C2's premiseGroup 0 ([C1]) -> C2 becomes defeated -> C0 REINSTATES to certified, C3 returns to certified!
+  l = assertAttack(l, 4, 2, { tag: "present", id: 0 }, "undercuts");
+  assert.equal(l.claims[2].status, "defeated");
+  assert.equal(l.claims[0].status, "certified");
+  assert.equal(l.claims[3].status, "certified");
+
+  // Counterfactual What-If: retracting C4 reinstates C2 -> re-activates rebuttal on C0 -> C0 flips back to contested!
+  const withoutC4 = retractClaim(l, 4);
+  assert.equal(withoutC4.claims[2].status, "inferred");
+  assert.equal(withoutC4.claims[0].status, "contested");
+  assert.equal(withoutC4.claims[3].status, "inferred");
+
+  // Retracting attack A1 directly also restores C2 and contests C0
+  const withoutA1 = retractAttack(l, 1);
+  assert.equal(withoutA1.claims[2].status, "inferred");
+  assert.equal(withoutA1.claims[0].status, "contested");
+
+  // Disjunctive premiseGroups + targeted undercutter:
+  // C5: ELITE <6y RCT (declared, certified)
+  l = assertClaim(l, "declared", { tag: "present", id: 3 }, true, true, []);
+  // C6: Synthesis backed by [[C0], [C5]] (two independent paths)
+  l = assertClaim(l, "marked", { tag: "absent" }, false, false, [[0], [5]]);
+  assert.equal(l.claims[6].status, "inferred");
+
+  // C1 undercuts ONLY group 0 of C6 -> C6 survives via group 1 ([C5])!
+  l = assertAttack(l, 1, 6, { tag: "present", id: 0 }, "undercuts");
+  assert.equal(l.claims[6].status, "inferred");
+
+  // C1 also undercuts group 1 of C6 -> all paths undercut -> C6 becomes defeated!
+  l = assertAttack(l, 1, 6, { tag: "present", id: 1 }, "undercuts");
+  assert.equal(l.claims[6].status, "defeated");
+
+  // Leaf bibliographic retraction: C4 undercuts leaf C5 -> C5 becomes defeated (not erased!)
+  const leafDefeated = assertAttack(l, 4, 5, { tag: "absent" }, "undercuts");
+  assert.equal(leafDefeated.claims[5].status, "defeated");
+
+  // Summary partition invariant holds with contested + defeated
+  const sum = summarizeLedger(withoutC4.claims);
+  assert.equal(
+    sum.certified +
+      sum.inferred +
+      sum.contested +
+      sum.defeated +
+      sum.unverified +
+      sum.premiseFailed +
+      sum.rejected +
+      sum.retracted,
+    sum.totalActive
+  );
+  assert.equal(sum.contested, 1);
+});
+
+test("defeasible attacks: mutual undercutter cycle terminates cleanly as contested", () => {
+  let l = emptyLedger();
+  l = recordEvidence(l, "literature", "valid", []); // E0
+  l = assertClaim(l, "declared", { tag: "present", id: 0 }, true, true, []); // C0
+  l = assertClaim(l, "declared", { tag: "present", id: 0 }, true, true, []); // C1
+  l = assertAttack(l, 0, 1, { tag: "absent" }, "undercuts");
+  l = assertAttack(l, 1, 0, { tag: "absent" }, "undercuts");
+  assert.equal(l.claims[0].status, "contested");
+  assert.equal(l.claims[1].status, "contested");
 });

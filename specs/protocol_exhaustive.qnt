@@ -11,7 +11,7 @@ module protocol_exhaustive {
   pure val EV_STATUSES: Set[EvidenceStatus] = Set("valid", "empty")
   pure val CLAIM_KINDS: Set[ClaimKind] = Set("observed", "derived", "marked")
   pure val CLAIM_STATUSES: Set[ClaimStatus] =
-    Set("certified", "inferred", "unverified", "premise_failed", "rejected", "superseded", "retracted")
+    Set("certified", "inferred", "contested", "defeated", "unverified", "premise_failed", "rejected", "superseded", "retracted")
 
   pure def recomputeEvidenceList(evList: List[EvidenceRecord]): List[EvidenceRecord] =
     evList.foldl([], (acc, ev) =>
@@ -71,7 +71,7 @@ module protocol_exhaustive {
   var ledger: Ledger
 
   action init = {
-    ledger' = { evidence: [], claims: [] }
+    ledger' = { evidence: [], claims: [], attacks: [] }
   }
 
   // Record up to 2 evidence items (E0 root, E1 optionally derivedFrom [0])
@@ -91,7 +91,7 @@ module protocol_exhaustive {
       supersededBy: Absent,
     }
     val nextEv = recomputeEvidenceList(ledger.evidence.append(newEv))
-    ledger' = { evidence: nextEv, claims: recomputeClaimsList(nextEv, ledger.claims) }
+    ledger' = { evidence: nextEv, claims: recomputeClaimsList(nextEv, ledger.claims), attacks: ledger.attacks }
   }
 
   // Retract E0 (tests derivedFrom cascade E0 -> E1 -> claims)
@@ -102,7 +102,7 @@ module protocol_exhaustive {
       if (ev.id == 0) acc.append({ ...ev, status: "retracted" }) else acc.append(ev)
     )
     val nextEv = recomputeEvidenceList(rawEv)
-    ledger' = { evidence: nextEv, claims: recomputeClaimsList(nextEv, ledger.claims) }
+    ledger' = { evidence: nextEv, claims: recomputeClaimsList(nextEv, ledger.claims), attacks: ledger.attacks }
   }
 
   // Assert up to 2 claims (C0 root, C1 optionally depending on [0])
@@ -139,7 +139,7 @@ module protocol_exhaustive {
       retracted: false,
       status: finalSt,
     }
-    ledger' = { evidence: ledger.evidence, claims: ledger.claims.append(c) }
+    ledger' = { evidence: ledger.evidence, claims: ledger.claims.append(c), attacks: ledger.attacks }
   }
 
   // Supersede C0 with C2 (tests repair + stale-premise invalidation of C1)
@@ -173,7 +173,7 @@ module protocol_exhaustive {
       retracted: false,
       status: finalSt,
     }
-    ledger' = { evidence: ledger.evidence, claims: recomputedPrior.append(replacement) }
+    ledger' = { evidence: ledger.evidence, claims: recomputedPrior.append(replacement), attacks: ledger.attacks }
   }
 
   action step = any {

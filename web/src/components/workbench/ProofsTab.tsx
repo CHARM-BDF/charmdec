@@ -5,7 +5,10 @@ import {
   ChevronRight,
   ExternalLink,
   FlaskConical,
+  ShieldOff,
+  Swords,
   X,
+  Zap,
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 import { isVerifiedVerdict } from "../../lib/eigenius-ui.ts";
@@ -16,6 +19,7 @@ import {
 import { simulateRetractions, type WhatIfSimulation } from "../../lib/whatif.ts";
 import type {
   EigeniusPromotionRecord,
+  HydratedAttack,
   HydratedClaim,
   HydratedEvidence,
 } from "../../types.ts";
@@ -35,6 +39,7 @@ interface DerivationProps {
   claim: HydratedClaim;
   claimsById: Map<number, HydratedClaim>;
   evById: Map<number, HydratedEvidence>;
+  attacks: HydratedAttack[];
   promoByClaimId: Map<number, EigeniusPromotionRecord>;
   sim: WhatIfSimulation;
   whatIfMode: boolean;
@@ -49,23 +54,26 @@ interface DerivationProps {
   ) => void;
   onToggleWhatIfClaim: (id: number) => void;
   onToggleWhatIfEvidence: (id: number) => void;
+  onToggleWhatIfAttack: (id: number) => void;
+  onToggleWhatIfUndercut: (targetClaimId: number, targetGroupIdx?: number | null) => void;
   onInspectLayer: (layerId: string) => void;
   visited?: Set<number>;
 }
 
 /**
- * Pure Gentzen natural-deduction renderer:
+ * Pure Gentzen natural-deduction renderer with live defeasible attack hooks:
  *
  *      E6 · PMID:41184395                 E6 · PMID:32799423
  *      ────────────────── declared        ────────────────── declared
  *      C1: ...                            C2: ...
- *      ═══════════════════════════════════════════════════════════════  C8MultiTissueConvergenceRule ✓ Holds
- *                       C8: ...
+ *      ═══════════════════════════════════════════════════════════  Rule   - - ⚡ undercut by C4
+ *                       C8: ...   [⚔ rebutted by C5]
  */
 function GentzenNode({
   claim,
   claimsById,
   evById,
+  attacks,
   promoByClaimId,
   sim,
   whatIfMode,
@@ -77,6 +85,8 @@ function GentzenNode({
   onInspectEvidence,
   onToggleWhatIfClaim,
   onToggleWhatIfEvidence,
+  onToggleWhatIfAttack,
+  onToggleWhatIfUndercut,
   onInspectLayer,
   visited = new Set(),
 }: DerivationProps) {
@@ -86,12 +96,29 @@ function GentzenNode({
   const isDirectSimClaim = sim.simulatedClaimIds.has(claim.id);
   const isCascadedSimClaim = sim.cascadedClaimIds.has(claim.id);
   const isSimBroken = isDirectSimClaim || isCascadedSimClaim;
+  const isReinstated = sim.reinstatedClaimIds.has(claim.id);
+  const isDefeated = effectiveStatus === "defeated";
+  const isContested = effectiveStatus === "contested";
   const degraded = sim.degradedClaimIds.get(claim.id);
   const failed =
     effectiveStatus === "premise_failed" ||
+    effectiveStatus === "defeated" ||
     effectiveStatus === "rejected" ||
     effectiveStatus === "unverified" ||
     effectiveStatus === "retracted";
+
+  const incomingUndercuts = attacks.filter(
+    a => !a.retracted && a.kind === "undercuts" && a.targetClaimId === claim.id
+  );
+  const incomingRebuts = attacks.filter(
+    a => !a.retracted && a.kind === "rebuts" && a.targetClaimId === claim.id
+  );
+  const outgoingAttacks = attacks.filter(
+    a => !a.retracted && a.attackerId === claim.id
+  );
+  const hasHypoUndercut = sim.simulatedUndercuts.some(
+    u => u.targetClaimId === claim.id
+  );
 
   const { rules, premiseClaimIds, combinator } = extractProofParts(
     promo?.proof?.tree
@@ -121,6 +148,161 @@ function GentzenNode({
   const nextVisited = new Set(visited);
   nextVisited.add(claim.id);
 
+  const renderUndercutHooks = () => (
+    <>
+      {incomingUndercuts.map(atk => {
+        const active = sim.simulatedAttackActive.get(atk.id) ?? false;
+        const attacker = claimsById.get(atk.attackerId);
+        const groupSuffix =
+          atk.targetGroupIdx.tag === "present"
+            ? `[g${atk.targetGroupIdx.id + 1}]`
+            : "";
+        return (
+          <span
+            key={atk.id}
+            className="inline-flex items-center gap-1 whitespace-nowrap"
+          >
+            <span
+              className={`w-3.5 border-t-2 border-dashed ${
+                active
+                  ? "border-rose-500 dark:border-rose-400"
+                  : "border-zinc-300 dark:border-zinc-700"
+              }`}
+            />
+            <button
+              type="button"
+              onClick={() =>
+                whatIfMode
+                  ? onToggleWhatIfAttack(atk.id)
+                  : onInspectClaim(atk.attackerId)
+              }
+              title={
+                `${atk.label}: ${attacker?.label ?? `C${atk.attackerId + 1}`} undercuts ${claim.label}${groupSuffix}` +
+                (atk.meta.reasoning ? ` — ${atk.meta.reasoning}` : "") +
+                (whatIfMode
+                  ? " (Click to toggle attack in What-If)"
+                  : " (Click to inspect attacker)")
+              }
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold border transition-colors ${
+                active
+                  ? "bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800"
+                  : "bg-zinc-100/80 text-zinc-400 border-zinc-200 line-through hover:text-zinc-600 dark:bg-zinc-900 dark:text-zinc-500 dark:border-zinc-800"
+              }`}
+            >
+              <Zap size={9} />
+              <span>
+                undercut by {attacker?.label ?? `C${atk.attackerId + 1}`}
+                {groupSuffix}
+              </span>
+            </button>
+          </span>
+        );
+      })}
+      {hasHypoUndercut && (
+        <span className="inline-flex items-center gap-1 whitespace-nowrap">
+          <span className="w-3.5 border-t-2 border-dashed border-rose-500" />
+          <button
+            type="button"
+            onClick={() => onToggleWhatIfUndercut(claim.id, null)}
+            title="Click to remove hypothetical undercut"
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-rose-600 text-white hover:bg-rose-700"
+          >
+            <Zap size={9} />
+            <span>what-if undercut</span>
+            <X size={9} />
+          </button>
+        </span>
+      )}
+      {whatIfMode && !hasHypoUndercut && (
+        <button
+          type="button"
+          onClick={() => onToggleWhatIfUndercut(claim.id, null)}
+          title={`Test a hypothetical undercut on ${claim.label}'s inference bar without modifying the ledger`}
+          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-mono font-medium border border-dashed border-rose-300 text-rose-600 hover:bg-rose-50 dark:border-rose-800 dark:text-rose-400 dark:hover:bg-rose-950/40 whitespace-nowrap"
+        >
+          <Zap size={8} />
+          <span>Test undercut</span>
+        </button>
+      )}
+    </>
+  );
+
+  const renderRebuttalChips = () => {
+    if (incomingRebuts.length === 0 && outgoingAttacks.length === 0) return null;
+    return (
+      <div className="mt-1.5 flex items-center justify-center gap-1.5 flex-wrap">
+        {incomingRebuts.map(atk => {
+          const active = sim.simulatedAttackActive.get(atk.id) ?? false;
+          const attacker = claimsById.get(atk.attackerId);
+          return (
+            <button
+              key={`in-${atk.id}`}
+              type="button"
+              onClick={() =>
+                whatIfMode
+                  ? onToggleWhatIfAttack(atk.id)
+                  : onInspectClaim(atk.attackerId)
+              }
+              title={
+                `${atk.label}: ${attacker?.label ?? `C${atk.attackerId + 1}`} rebuts ${claim.label}` +
+                (atk.meta.reasoning ? ` — ${atk.meta.reasoning}` : "") +
+                (whatIfMode
+                  ? " (Click to toggle rebuttal in What-If)"
+                  : " (Click to inspect rebutting claim)")
+              }
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold border transition-colors ${
+                active
+                  ? "bg-amber-50 text-amber-900 border-amber-400 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-700"
+                  : "bg-zinc-100/80 text-zinc-500 border-zinc-300 line-through hover:text-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:border-zinc-700"
+              }`}
+            >
+              <Swords size={9} />
+              <span>
+                rebutted by {attacker?.label ?? `C${atk.attackerId + 1}`}
+                {!active ? " (defeated)" : ""}
+              </span>
+            </button>
+          );
+        })}
+        {outgoingAttacks.map(atk => {
+          const active = sim.simulatedAttackActive.get(atk.id) ?? false;
+          const target = claimsById.get(atk.targetClaimId);
+          return (
+            <button
+              key={`out-${atk.id}`}
+              type="button"
+              onClick={() =>
+                whatIfMode
+                  ? onToggleWhatIfAttack(atk.id)
+                  : onInspectClaim(atk.targetClaimId)
+              }
+              title={
+                `${atk.label}: ${claim.label} ${atk.kind} ${target?.label ?? `C${atk.targetClaimId + 1}`}` +
+                (atk.meta.reasoning ? ` — ${atk.meta.reasoning}` : "") +
+                (whatIfMode
+                  ? " (Click to toggle attack in What-If)"
+                  : " (Click to inspect target claim)")
+              }
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold border transition-colors ${
+                !active
+                  ? "bg-zinc-100/80 text-zinc-500 border-zinc-300 line-through hover:text-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:border-zinc-700"
+                  : atk.kind === "undercuts"
+                    ? "bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800"
+                    : "bg-amber-50 text-amber-900 border-amber-400 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-700"
+              }`}
+            >
+              {atk.kind === "undercuts" ? <Zap size={9} /> : <Swords size={9} />}
+              <span>
+                → {atk.kind} {target?.label ?? `C${atk.targetClaimId + 1}`}
+                {!active ? " (inactive)" : ""}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
+
   // Leaf grounding step (raw evidence / PMID above a thin hairline, claim below)
   if (childIds.length === 0) {
     const primarySource = claim.meta.sourceIds?.[0];
@@ -128,7 +310,7 @@ function GentzenNode({
     const isHovered = hoveredClaimId === claim.id;
 
     return (
-      <div className="inline-flex flex-col items-center min-w-[220px] max-w-[290px] shrink-0">
+      <div className="inline-flex flex-col items-center min-w-[220px] max-w-[310px] shrink-0">
         {/* Grounding line above leaf */}
         {ev && (
           <div className="w-full flex flex-col items-center mb-1">
@@ -179,7 +361,7 @@ function GentzenNode({
               )}
             </div>
 
-            <div className="w-full flex items-center gap-1.5 mt-1">
+            <div className="w-full flex items-center gap-1.5 mt-1 flex-wrap justify-center">
               <button
                 type="button"
                 onClick={() => onInspectInference(claim.id)}
@@ -188,7 +370,7 @@ function GentzenNode({
                     ? `${rules[0].label}: ${rules[0].formula} — Click to inspect grounding & inference`
                     : `Click to inspect how ${ev.label} grounds ${claim.label}`
                 }
-                className={`group flex-1 flex items-center gap-2 py-0.5 px-1 -mx-1 rounded transition-colors ${
+                className={`group flex-1 min-w-[120px] flex items-center gap-2 py-0.5 px-1 -mx-1 rounded transition-colors ${
                   activeInferenceClaimId === claim.id
                     ? "bg-emerald-50/90 dark:bg-emerald-950/40 ring-1 ring-emerald-300 dark:ring-emerald-800"
                     : "hover:bg-zinc-100/80 dark:hover:bg-zinc-800/60"
@@ -197,31 +379,37 @@ function GentzenNode({
                 <div
                   className={`flex-1 ${
                     failed
-                      ? "border-t border-dashed border-rose-400"
-                      : verified
-                        ? "border-t-[3px] border-double border-emerald-600 dark:border-emerald-400"
-                        : "border-t border-zinc-300 dark:border-zinc-700 group-hover:border-zinc-500 dark:group-hover:border-zinc-400"
+                      ? "border-t border-dashed border-rose-500"
+                      : isContested
+                        ? "border-t-2 border-dotted border-amber-500"
+                        : verified
+                          ? "border-t-[3px] border-double border-emerald-600 dark:border-emerald-400"
+                          : "border-t border-zinc-300 dark:border-zinc-700 group-hover:border-zinc-500 dark:group-hover:border-zinc-400"
                   }`}
                 />
                 <span
                   className={`text-[10px] font-mono whitespace-nowrap ${
-                    isSimBroken
+                    isSimBroken || isDefeated
                       ? "text-rose-500 dark:text-rose-400"
-                      : verified
-                        ? "text-emerald-700 dark:text-emerald-300 font-semibold group-hover:underline"
-                        : "text-zinc-400 dark:text-zinc-500 group-hover:text-zinc-700 dark:group-hover:text-zinc-200 group-hover:underline"
+                      : isContested
+                        ? "text-amber-700 dark:text-amber-400 font-semibold"
+                        : verified
+                          ? "text-emerald-700 dark:text-emerald-300 font-semibold group-hover:underline"
+                          : "text-zinc-400 dark:text-zinc-500 group-hover:text-zinc-700 dark:group-hover:text-zinc-200 group-hover:underline"
                   }`}
                 >
                   {isDirectSimClaim
                     ? "simulated retract"
-                    : isCascadedSimClaim
-                      ? "broken"
-                      : verified && rules[0]?.label
-                        ? rules[0].label
-                        : claim.effectiveKind}
+                    : isDefeated
+                      ? "defeated"
+                      : isCascadedSimClaim
+                        ? "broken"
+                        : verified && rules[0]?.label
+                          ? rules[0].label
+                          : claim.effectiveKind}
                 </span>
               </button>
-              {verified && promo && !failed && (
+              {verified && promo && !failed && !isContested && (
                 <button
                   type="button"
                   onClick={() => onInspectLayer(promo.layerId)}
@@ -232,6 +420,7 @@ function GentzenNode({
                   <span>Holds</span>
                 </button>
               )}
+              {renderUndercutHooks()}
             </div>
           </div>
         )}
@@ -252,26 +441,47 @@ function GentzenNode({
               : "Inspect claim"
           }
           className={`text-center px-2 py-1 rounded-md transition-colors leading-snug ${
-            isDirectSimClaim
-              ? "bg-amber-50 dark:bg-amber-950/40 ring-1 ring-dashed ring-amber-400 dark:ring-amber-700"
-              : isCascadedSimClaim
-                ? "bg-rose-50/80 dark:bg-rose-950/30 ring-1 ring-rose-300 dark:ring-rose-800/80"
-                : whatIfMode
-                  ? "hover:bg-amber-50/80 dark:hover:bg-amber-950/30 hover:ring-1 hover:ring-amber-300 dark:hover:ring-amber-800 cursor-pointer"
-                  : isHovered
-                    ? "bg-zinc-100/90 dark:bg-zinc-800/70"
-                    : "hover:bg-zinc-50 dark:hover:bg-zinc-900"
+            isReinstated
+              ? "bg-emerald-50/90 dark:bg-emerald-950/40 ring-2 ring-emerald-500/60"
+              : isDirectSimClaim
+                ? "bg-amber-50 dark:bg-amber-950/40 ring-1 ring-dashed ring-amber-400 dark:ring-amber-700"
+                : isCascadedSimClaim || isDefeated
+                  ? "bg-rose-50/80 dark:bg-rose-950/30 ring-1 ring-dashed ring-rose-400 dark:ring-rose-800/80"
+                  : isContested
+                    ? "bg-amber-50/70 dark:bg-amber-950/30 ring-1 ring-rose-300 dark:ring-rose-800/80"
+                    : whatIfMode
+                      ? "hover:bg-amber-50/80 dark:hover:bg-amber-950/30 hover:ring-1 hover:ring-amber-300 dark:hover:ring-amber-800 cursor-pointer"
+                      : isHovered
+                        ? "bg-zinc-100/90 dark:bg-zinc-800/70"
+                        : "hover:bg-zinc-50 dark:hover:bg-zinc-900"
           }`}
         >
           <span
             className={`font-mono text-xs font-bold mr-1.5 ${
               failed
                 ? "text-rose-600 dark:text-rose-400 line-through"
-                : "text-zinc-900 dark:text-zinc-100"
+                : isContested
+                  ? "text-amber-700 dark:text-amber-300"
+                  : "text-zinc-900 dark:text-zinc-100"
             }`}
           >
             {claim.label}
           </span>
+          {isReinstated && (
+            <span className="inline-flex items-center mr-1.5 px-1 py-0.2 rounded bg-emerald-600 text-white font-mono text-[9px] font-bold uppercase">
+              ↑ Reinstated
+            </span>
+          )}
+          {!isReinstated && isContested && (
+            <span className="inline-flex items-center mr-1.5 px-1 py-0.2 rounded bg-amber-500/20 text-amber-800 dark:text-amber-300 font-mono text-[9px] font-bold uppercase">
+              ⚔ Contested
+            </span>
+          )}
+          {!isReinstated && isDefeated && (
+            <span className="inline-flex items-center mr-1.5 px-1 py-0.2 rounded bg-rose-600/15 text-rose-700 dark:text-rose-300 font-mono text-[9px] font-bold uppercase">
+              Defeated
+            </span>
+          )}
           <span
             className={`text-xs ${
               failed
@@ -282,11 +492,13 @@ function GentzenNode({
             {claim.meta.statement}
           </span>
         </button>
+
+        {renderRebuttalChips()}
       </div>
     );
   }
 
-  // Compound derivation step (premises side-by-side above the bar, rule on the right, conclusion below)
+  // Compound derivation step (premises side-by-side above the bar, rule + undercut hooks on the right, conclusion below)
   const ruleLabel =
     rules[0]?.label ||
     (combinator === "sum"
@@ -311,6 +523,7 @@ function GentzenNode({
               claim={prem}
               claimsById={claimsById}
               evById={evById}
+              attacks={attacks}
               promoByClaimId={promoByClaimId}
               sim={sim}
               whatIfMode={whatIfMode}
@@ -322,6 +535,8 @@ function GentzenNode({
               onInspectEvidence={onInspectEvidence}
               onToggleWhatIfClaim={onToggleWhatIfClaim}
               onToggleWhatIfEvidence={onToggleWhatIfEvidence}
+              onToggleWhatIfAttack={onToggleWhatIfAttack}
+              onToggleWhatIfUndercut={onToggleWhatIfUndercut}
               onInspectLayer={onInspectLayer}
               visited={nextVisited}
             />
@@ -329,8 +544,8 @@ function GentzenNode({
         })}
       </div>
 
-      {/* Horizontal Gentzen inference bar + rule name (clickable to inspect how premises combine) */}
-      <div className="w-full flex items-center gap-2">
+      {/* Horizontal Gentzen inference bar + rule name + crimson dashed undercutter hooks */}
+      <div className="w-full flex items-center gap-2 flex-wrap justify-center">
         <button
           type="button"
           onClick={() => onInspectInference(claim.id)}
@@ -339,7 +554,7 @@ function GentzenNode({
               ? `${ruleLabel}: ${rules[0].description || rules[0].formula} — Click to inspect inference step`
               : `Click to inspect how premises combine into ${claim.label}`
           }
-          className={`group flex-1 flex items-center gap-3 py-1 px-1.5 -mx-1.5 rounded-md transition-colors ${
+          className={`group flex-1 min-w-[200px] flex items-center gap-3 py-1 px-1.5 -mx-1.5 rounded-md transition-colors ${
             activeInferenceClaimId === claim.id
               ? verified
                 ? "bg-emerald-50/90 dark:bg-emerald-950/40 ring-1 ring-emerald-300 dark:ring-emerald-800"
@@ -353,30 +568,34 @@ function GentzenNode({
             className={`flex-1 ${
               failed
                 ? "border-t-2 border-dashed border-rose-500"
-                : verified
-                  ? "border-t-[3px] border-double border-emerald-600 dark:border-emerald-400"
-                  : "border-t-[1.5px] border-zinc-400 dark:border-zinc-500 group-hover:border-zinc-600 dark:group-hover:border-zinc-300"
+                : isContested
+                  ? "border-t-2 border-dotted border-amber-500"
+                  : verified
+                    ? "border-t-[3px] border-double border-emerald-600 dark:border-emerald-400"
+                    : "border-t-[1.5px] border-zinc-400 dark:border-zinc-500 group-hover:border-zinc-600 dark:group-hover:border-zinc-300"
             }`}
           />
           <span
             className={`font-mono text-[11px] whitespace-nowrap ${
               failed
                 ? "text-rose-600 dark:text-rose-400 line-through"
-                : verified
-                  ? "text-emerald-700 dark:text-emerald-300 font-semibold group-hover:underline"
-                  : "text-zinc-500 dark:text-zinc-400 group-hover:text-zinc-900 dark:group-hover:text-zinc-100 group-hover:underline"
+                : isContested
+                  ? "text-amber-700 dark:text-amber-400 font-semibold"
+                  : verified
+                    ? "text-emerald-700 dark:text-emerald-300 font-semibold group-hover:underline"
+                    : "text-zinc-500 dark:text-zinc-400 group-hover:text-zinc-900 dark:group-hover:text-zinc-100 group-hover:underline"
             }`}
           >
             {ruleLabel}
           </span>
         </button>
 
-        <div className="flex items-center gap-2 whitespace-nowrap">
+        <div className="flex items-center gap-2 whitespace-nowrap flex-wrap">
           {verified && promo && (
             failed ? (
               <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
                 <X size={12} strokeWidth={2.5} />
-                <span>Invalidated</span>
+                <span>{isDefeated ? "Defeated" : "Invalidated"}</span>
               </span>
             ) : (
               <button
@@ -390,7 +609,13 @@ function GentzenNode({
               </button>
             )
           )}
-          {!verified && isSimBroken && (
+          {!verified && isDefeated && (
+            <span className="inline-flex items-center gap-0.5 text-[10px] font-mono font-semibold text-rose-600 dark:text-rose-400">
+              <ShieldOff size={11} />
+              <span>defeated</span>
+            </span>
+          )}
+          {!verified && !isDefeated && isSimBroken && (
             <span className="text-[10px] font-mono font-semibold text-rose-600 dark:text-rose-400">
               {isDirectSimClaim ? "retracted (what-if)" : "premise failed"}
             </span>
@@ -403,6 +628,7 @@ function GentzenNode({
               survives ({degraded.surviving}/{degraded.total} paths)
             </span>
           )}
+          {renderUndercutHooks()}
         </div>
       </div>
 
@@ -422,28 +648,49 @@ function GentzenNode({
             : "Inspect claim"
         }
         className={`mt-2.5 px-3 py-1 rounded-md transition-colors text-center max-w-2xl leading-relaxed ${
-          isDirectSimClaim
-            ? "bg-amber-50 dark:bg-amber-950/40 ring-1 ring-amber-400 dark:ring-amber-700"
-            : isCascadedSimClaim
-              ? "bg-rose-50/70 dark:bg-rose-950/30 ring-1 ring-rose-300 dark:ring-rose-800/80"
-              : degraded
-                ? "bg-amber-50/50 dark:bg-amber-950/25 ring-1 ring-dashed ring-amber-400 dark:ring-amber-700"
-                : whatIfMode
-                  ? "hover:bg-amber-50/80 dark:hover:bg-amber-950/30 hover:ring-1 hover:ring-amber-300 dark:hover:ring-amber-800"
-                  : "hover:bg-zinc-50 dark:hover:bg-zinc-900"
+          isReinstated
+            ? "bg-emerald-50/90 dark:bg-emerald-950/40 ring-2 ring-emerald-500/60"
+            : isDirectSimClaim
+              ? "bg-amber-50 dark:bg-amber-950/40 ring-1 ring-amber-400 dark:ring-amber-700"
+              : isCascadedSimClaim || isDefeated
+                ? "bg-rose-50/70 dark:bg-rose-950/30 ring-1 ring-dashed ring-rose-400 dark:ring-rose-800/80"
+                : isContested
+                  ? "bg-amber-50/60 dark:bg-amber-950/30 ring-1 ring-rose-300 dark:ring-rose-800/80"
+                  : degraded
+                    ? "bg-amber-50/50 dark:bg-amber-950/25 ring-1 ring-dashed ring-amber-400 dark:ring-amber-700"
+                    : whatIfMode
+                      ? "hover:bg-amber-50/80 dark:hover:bg-amber-950/30 hover:ring-1 hover:ring-amber-300 dark:hover:ring-amber-800"
+                      : "hover:bg-zinc-50 dark:hover:bg-zinc-900"
         }`}
       >
         <span
           className={`font-mono text-sm font-bold mr-2 ${
             failed
               ? "text-rose-600 dark:text-rose-400 line-through"
-              : verified
-                ? "text-emerald-700 dark:text-emerald-400"
-                : "text-zinc-900 dark:text-zinc-100"
+              : isContested
+                ? "text-amber-700 dark:text-amber-300"
+                : verified
+                  ? "text-emerald-700 dark:text-emerald-400"
+                  : "text-zinc-900 dark:text-zinc-100"
           }`}
         >
           {claim.label}
         </span>
+        {isReinstated && (
+          <span className="inline-flex items-center mr-1.5 px-1.5 py-0.2 rounded bg-emerald-600 text-white font-mono text-[10px] font-bold uppercase">
+            ↑ Reinstated
+          </span>
+        )}
+        {!isReinstated && isContested && (
+          <span className="inline-flex items-center mr-1.5 px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-800 dark:text-amber-300 font-mono text-[10px] font-bold uppercase">
+            ⚔ Contested
+          </span>
+        )}
+        {!isReinstated && isDefeated && (
+          <span className="inline-flex items-center mr-1.5 px-1.5 py-0.2 rounded bg-rose-600/15 text-rose-700 dark:text-rose-300 font-mono text-[10px] font-bold uppercase">
+            Defeated
+          </span>
+        )}
         <span
           className={`text-[13px] font-medium ${
             failed
@@ -454,6 +701,8 @@ function GentzenNode({
           {claim.meta.statement}
         </span>
       </button>
+
+      {renderRebuttalChips()}
     </div>
   );
 }
@@ -467,10 +716,14 @@ export default function ProofsTab() {
   const inspectorTarget = useWorkspaceStore(s => s.inspectorTarget);
   const whatIfEvidenceIds = useWorkspaceStore(s => s.whatIfEvidenceIds);
   const whatIfClaimIds = useWorkspaceStore(s => s.whatIfClaimIds);
+  const whatIfAttackIds = useWorkspaceStore(s => s.whatIfAttackIds);
+  const whatIfUndercuts = useWorkspaceStore(s => s.whatIfUndercuts);
   const whatIfMode = useWorkspaceStore(s => s.whatIfMode);
   const setWhatIfMode = useWorkspaceStore(s => s.setWhatIfMode);
   const toggleWhatIfEvidence = useWorkspaceStore(s => s.toggleWhatIfEvidence);
   const toggleWhatIfClaim = useWorkspaceStore(s => s.toggleWhatIfClaim);
+  const toggleWhatIfAttack = useWorkspaceStore(s => s.toggleWhatIfAttack);
+  const toggleWhatIfUndercut = useWorkspaceStore(s => s.toggleWhatIfUndercut);
 
   const activeInferenceClaimId =
     inspectorTarget?.kind === "inference" ? inspectorTarget.claimId : null;
@@ -487,15 +740,23 @@ export default function ProofsTab() {
             snapshot.ledger,
             snapshot.promotions,
             whatIfEvidenceIds,
-            whatIfClaimIds
+            whatIfClaimIds,
+            whatIfAttackIds,
+            whatIfUndercuts
           )
         : simulateRetractions(
-            { evidence: [], claims: [] },
+            { evidence: [], claims: [], attacks: [] },
             [],
             [],
             []
           ),
-    [snapshot, whatIfEvidenceIds, whatIfClaimIds]
+    [
+      snapshot,
+      whatIfEvidenceIds,
+      whatIfClaimIds,
+      whatIfAttackIds,
+      whatIfUndercuts,
+    ]
   );
 
   const claimsById = useMemo(
@@ -508,13 +769,15 @@ export default function ProofsTab() {
     [snapshot?.evidence]
   );
 
+  const attacks = snapshot?.attacks || [];
+
   const promoByClaimId = useMemo(
     () => buildBestPromoByClaimId(snapshot?.promotions, isVerifiedVerdict),
     [snapshot?.promotions]
   );
 
-  // Top-level derived conclusions: active claims that either have premises or an Eigenius proof,
-  // and aren't solely an intermediate premise of another derived conclusion.
+  // Top-level derived conclusions: active claims that either have premises, an Eigenius proof,
+  // or incoming dialectical attacks, and aren't solely an intermediate premise of another derivation.
   const { rootProofs, unlinkedFacts } = useMemo(() => {
     const active = (snapshot?.claims || []).filter(
       c => c.status !== "superseded" && c.status !== "retracted"
@@ -530,8 +793,18 @@ export default function ProofsTab() {
       }
     }
 
+    const attackedClaimIds = new Set<number>();
+    for (const a of attacks) {
+      if (!a.retracted) attackedClaimIds.add(a.targetClaimId);
+    }
+
     const derived = active
-      .filter(c => c.premises.length > 0 || Boolean(promoByClaimId.get(c.id)?.proof))
+      .filter(
+        c =>
+          c.premises.length > 0 ||
+          Boolean(promoByClaimId.get(c.id)?.proof) ||
+          attackedClaimIds.has(c.id)
+      )
       .filter(c => !usedAsPremise.has(c.id))
       .sort((a, b) => {
         const av = isVerifiedVerdict(promoByClaimId.get(a.id)?.verdict) ? 0 : 1;
@@ -545,7 +818,7 @@ export default function ProofsTab() {
 
     const standalone = active.filter(c => !inAnyDerivation.has(c.id));
     return { rootProofs: derived, unlinkedFacts: standalone };
-  }, [snapshot?.claims, promoByClaimId]);
+  }, [snapshot?.claims, promoByClaimId, attacks]);
 
   if (!snapshot) return null;
 
@@ -563,17 +836,72 @@ export default function ProofsTab() {
   return (
     <div className="h-full overflow-y-auto bg-white dark:bg-zinc-950">
       <div className="max-w-7xl mx-auto px-6 py-7 space-y-12">
-        {/* Quiet What-If Mode Toggle */}
-        <div className="flex items-center justify-end -mb-6">
+        {/* Top bar: Dialectical Attacks quick strip + Quiet What-If Mode Toggle */}
+        <div className="flex items-start justify-between gap-3 flex-wrap -mb-6">
+          {attacks.some(a => !a.retracted) ? (
+            <div className="flex items-center gap-1.5 flex-wrap flex-1 min-w-0">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mr-1">
+                Dialectical Attacks:
+              </span>
+              {attacks
+                .filter(a => !a.retracted)
+                .map(atk => {
+                  const active = sim.simulatedAttackActive.get(atk.id) ?? false;
+                  const attLabel =
+                    claimsById.get(atk.attackerId)?.label ??
+                    `C${atk.attackerId + 1}`;
+                  const tgtLabel =
+                    claimsById.get(atk.targetClaimId)?.label ??
+                    `C${atk.targetClaimId + 1}`;
+                  return (
+                    <button
+                      key={`bar-${atk.id}`}
+                      type="button"
+                      onClick={() =>
+                        whatIfMode
+                          ? toggleWhatIfAttack(atk.id)
+                          : focusClaim(atk.targetClaimId, false)
+                      }
+                      title={
+                        `${atk.label}: ${attLabel} ${atk.kind} ${tgtLabel}` +
+                        (atk.meta.reasoning ? ` — ${atk.meta.reasoning}` : "") +
+                        (whatIfMode
+                          ? " (Click to toggle in What-If)"
+                          : " (Click to inspect target)")
+                      }
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono text-[10px] font-semibold border transition-colors ${
+                        !active
+                          ? "bg-zinc-100 text-zinc-500 border-zinc-300 line-through dark:bg-zinc-900 dark:text-zinc-400 dark:border-zinc-700"
+                          : atk.kind === "undercuts"
+                            ? "bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800"
+                            : "bg-amber-50 text-amber-900 border-amber-400 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-700"
+                      }`}
+                    >
+                      {atk.kind === "undercuts" ? (
+                        <Zap size={9} />
+                      ) : (
+                        <Swords size={9} />
+                      )}
+                      <span>
+                        {attLabel} {atk.kind} {tgtLabel}
+                        {!active ? " (off)" : ""}
+                      </span>
+                    </button>
+                  );
+                })}
+            </div>
+          ) : (
+            <div />
+          )}
           <button
             type="button"
             onClick={() => setWhatIfMode(!whatIfMode)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors shrink-0 ${
               whatIfMode
                 ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
                 : "border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-900"
             }`}
-            title="Click any premise or evidence in the tree to simulate retraction without modifying the ledger"
+            title="Click any premise, evidence, attack hook, or 'Test undercut' to run bidirectional What-If simulation without modifying the ledger"
           >
             <FlaskConical size={12} />
             <span>{whatIfMode ? "What-If Mode: On" : "What-If Mode"}</span>
@@ -621,6 +949,7 @@ export default function ProofsTab() {
                     claim={root}
                     claimsById={claimsById}
                     evById={evById}
+                    attacks={attacks}
                     promoByClaimId={promoByClaimId}
                     sim={sim}
                     whatIfMode={whatIfMode}
@@ -634,6 +963,8 @@ export default function ProofsTab() {
                     onInspectEvidence={(id, span) => focusEvidence(id, span)}
                     onToggleWhatIfClaim={toggleWhatIfClaim}
                     onToggleWhatIfEvidence={toggleWhatIfEvidence}
+                    onToggleWhatIfAttack={toggleWhatIfAttack}
+                    onToggleWhatIfUndercut={toggleWhatIfUndercut}
                     onInspectLayer={inspectEigeniusLayer}
                   />
                 </div>
@@ -643,7 +974,7 @@ export default function ProofsTab() {
               <div className="mt-5 min-h-[22px] text-center text-[11px] text-zinc-500 dark:text-zinc-400">
                 {whatIfMode ? (
                   <span className="text-amber-700 dark:text-amber-400">
-                    What-If Mode: click any premise or E# to toggle simulated failure — ledger is never modified
+                    What-If Mode: click any premise, E#, attack hook, or "Test undercut" — watch failures &amp; reinstatements live
                   </span>
                 ) : hoveredClaim && hoveredQuote ? (
                   <span className="font-mono text-emerald-700 dark:text-emerald-400">
@@ -655,7 +986,7 @@ export default function ProofsTab() {
                   </span>
                 ) : (
                   <span className="text-zinc-400/80">
-                    Hover any premise for its verbatim anchor · Click any claim or inference bar to inspect
+                    Hover any premise for its verbatim anchor · Click any claim, bar, or attack hook to inspect
                   </span>
                 )}
               </div>
@@ -686,6 +1017,7 @@ export default function ProofsTab() {
                     claim={c}
                     claimsById={claimsById}
                     evById={evById}
+                    attacks={attacks}
                     promoByClaimId={promoByClaimId}
                     sim={sim}
                     whatIfMode={whatIfMode}
@@ -697,6 +1029,8 @@ export default function ProofsTab() {
                     onInspectEvidence={(id, span) => focusEvidence(id, span)}
                     onToggleWhatIfClaim={toggleWhatIfClaim}
                     onToggleWhatIfEvidence={toggleWhatIfEvidence}
+                    onToggleWhatIfAttack={toggleWhatIfAttack}
+                    onToggleWhatIfUndercut={toggleWhatIfUndercut}
                     onInspectLayer={inspectEigeniusLayer}
                   />
                 ))}

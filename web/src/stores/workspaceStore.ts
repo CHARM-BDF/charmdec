@@ -11,6 +11,7 @@ import { parseSSE } from "../lib/sse.ts";
 import type {
   AnnotationStance,
   AnnotationTargetType,
+  AttackKind,
   CanvasViewKind,
   CanvasViewSpec,
   InspectorTarget,
@@ -25,6 +26,7 @@ import type {
   Workspace,
   WorkspaceSnapshot,
 } from "../types.ts";
+import type { HypotheticalUndercut } from "../lib/whatif.ts";
 
 const SSE_KEY = "__charmdecEventSource" as const;
 const SSE_TIMER_KEY = "__charmdecSseTimer" as const;
@@ -97,6 +99,8 @@ interface AppState {
   impactHighlightClaimIds: number[];
   whatIfEvidenceIds: number[];
   whatIfClaimIds: number[];
+  whatIfAttackIds: number[];
+  whatIfUndercuts: HypotheticalUndercut[];
   whatIfMode: boolean;
   showSuperseded: boolean;
   settingsOpen: boolean;
@@ -126,6 +130,14 @@ interface AppState {
 
   retractEvidence: (evidenceId: number) => Promise<void>;
   retractClaim: (claimId: number) => Promise<void>;
+  assertAttack: (opts: {
+    attackerClaimId: number;
+    targetClaimId: number;
+    kind: AttackKind;
+    targetGroupIdx?: number | null;
+    reasoning?: string;
+  }) => Promise<void>;
+  retractAttack: (attackId: number) => Promise<void>;
   addAnnotation: (opts: {
     targetType: AnnotationTargetType;
     targetId: string;
@@ -169,6 +181,8 @@ interface AppState {
   setImpactHighlight: (claimIds: number[]) => void;
   toggleWhatIfEvidence: (evidenceId: number) => void;
   toggleWhatIfClaim: (claimId: number) => void;
+  toggleWhatIfAttack: (attackId: number) => void;
+  toggleWhatIfUndercut: (targetClaimId: number, targetGroupIdx?: number | null) => void;
   setWhatIfMode: (on: boolean) => void;
   clearWhatIf: () => void;
   setShowSuperseded: (show: boolean) => void;
@@ -208,6 +222,8 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
   impactHighlightClaimIds: [],
   whatIfEvidenceIds: [],
   whatIfClaimIds: [],
+  whatIfAttackIds: [],
+  whatIfUndercuts: [],
   whatIfMode: false,
   showSuperseded: false,
   settingsOpen: false,
@@ -366,6 +382,8 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
       impactHighlightClaimIds: [],
       whatIfEvidenceIds: [],
       whatIfClaimIds: [],
+      whatIfAttackIds: [],
+      whatIfUndercuts: [],
       whatIfMode: false,
       error: null,
     });
@@ -392,6 +410,8 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
         impactHighlightClaimIds: [],
         whatIfEvidenceIds: [],
         whatIfClaimIds: [],
+        whatIfAttackIds: [],
+        whatIfUndercuts: [],
         whatIfMode: false,
         error: null,
       });
@@ -585,6 +605,25 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
     if (!id) return;
     const snapshot = await apiPost<WorkspaceSnapshot>(
       `/workspaces/${id}/claims/${claimId}/retract`
+    );
+    set({ snapshot, impactHighlightClaimIds: [] });
+  },
+
+  assertAttack: async opts => {
+    const id = get().activeWorkspaceId;
+    if (!id) return;
+    const res = await apiPost<{ snapshot: WorkspaceSnapshot }>(
+      `/workspaces/${id}/attacks`,
+      opts
+    );
+    set({ snapshot: res.snapshot, impactHighlightClaimIds: [] });
+  },
+
+  retractAttack: async (attackId: number) => {
+    const id = get().activeWorkspaceId;
+    if (!id) return;
+    const snapshot = await apiPost<WorkspaceSnapshot>(
+      `/workspaces/${id}/attacks/${attackId}/retract`
     );
     set({ snapshot, impactHighlightClaimIds: [] });
   },
@@ -794,11 +833,40 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
         : [...s.whatIfClaimIds, claimId],
       impactHighlightClaimIds: [],
     })),
+  toggleWhatIfAttack: attackId =>
+    set(s => ({
+      whatIfAttackIds: s.whatIfAttackIds.includes(attackId)
+        ? s.whatIfAttackIds.filter(id => id !== attackId)
+        : [...s.whatIfAttackIds, attackId],
+      impactHighlightClaimIds: [],
+    })),
+  toggleWhatIfUndercut: (targetClaimId, targetGroupIdx = null) =>
+    set(s => {
+      const exists = s.whatIfUndercuts.some(
+        u =>
+          u.targetClaimId === targetClaimId &&
+          (u.targetGroupIdx ?? null) === (targetGroupIdx ?? null)
+      );
+      return {
+        whatIfUndercuts: exists
+          ? s.whatIfUndercuts.filter(
+              u =>
+                !(
+                  u.targetClaimId === targetClaimId &&
+                  (u.targetGroupIdx ?? null) === (targetGroupIdx ?? null)
+                )
+            )
+          : [...s.whatIfUndercuts, { targetClaimId, targetGroupIdx }],
+        impactHighlightClaimIds: [],
+      };
+    }),
   setWhatIfMode: on => set({ whatIfMode: on }),
   clearWhatIf: () =>
     set({
       whatIfEvidenceIds: [],
       whatIfClaimIds: [],
+      whatIfAttackIds: [],
+      whatIfUndercuts: [],
       whatIfMode: false,
       impactHighlightClaimIds: [],
     }),

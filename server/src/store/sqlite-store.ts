@@ -13,11 +13,13 @@ import {
   type LedgerOp,
   type LedgerSummary,
 } from "../../../core/src/ops.js";
-import type {
-  ClaimKind,
-  EvidenceStatus,
-  OptId,
-  ToolClass,
+import {
+  isStandingStatus,
+  type AttackKind,
+  type ClaimKind,
+  type EvidenceStatus,
+  type OptId,
+  type ToolClass,
 } from "../../../core/src/ledger.js";
 import { prepareEvidenceDisplay } from "../anchors/verify.js";
 import {
@@ -30,6 +32,7 @@ import type {
   AnnotationStance,
   AnnotationTargetType,
   ArtifactRecord,
+  AttackMeta,
   CanvasViewKind,
   CanvasViewRecord,
   CanvasViewSpec,
@@ -38,6 +41,7 @@ import type {
   EigeniusProofSpec,
   EigeniusPromotionRecord,
   EvidenceMeta,
+  HydratedAttack,
   HydratedClaim,
   HydratedEvidence,
   PromotionTargetType,
@@ -90,6 +94,14 @@ export interface AssertClaimInput {
 
 export interface SupersedeClaimInput extends AssertClaimInput {
   oldClaimId: number;
+}
+
+export interface AssertAttackInput {
+  attackerId: number;
+  targetClaimId: number;
+  targetGroupIdx?: number | null;
+  kind: AttackKind;
+  reasoning?: string;
 }
 
 /**
@@ -165,6 +177,15 @@ export class SqliteLedgerStore {
         turn_id TEXT,
         created_at TEXT NOT NULL,
         PRIMARY KEY (workspace_id, claim_id),
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS attack_meta (
+        workspace_id TEXT NOT NULL,
+        attack_id INTEGER NOT NULL,
+        reasoning TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, attack_id),
         FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
       );
 
@@ -546,6 +567,63 @@ export class SqliteLedgerStore {
 
   retractClaim(workspaceId: string, claimId: number): Ledger {
     return this.dispatchOp(workspaceId, { tag: "retract_claim", claimId });
+  }
+
+  assertAttack(
+    workspaceId: string,
+    input: AssertAttackInput
+  ): { attackId: number; ledger: Ledger; meta: AttackMeta } {
+    const now = new Date().toISOString();
+    const targetGroupIdx: OptId =
+      typeof input.targetGroupIdx === "number" && Number.isInteger(input.targetGroupIdx) && input.targetGroupIdx >= 0
+        ? { tag: "present", id: input.targetGroupIdx }
+        : { tag: "absent" };
+    const op: LedgerOp = {
+      tag: "assert_attack",
+      attackerId: input.attackerId,
+      targetClaimId: input.targetClaimId,
+      targetGroupIdx,
+      kind: input.kind,
+    };
+    const ledger = this.dispatchOp(workspaceId, op);
+    const attackId = ledger.attacks.length - 1;
+    this.db
+      .prepare(
+        `INSERT INTO attack_meta (workspace_id, attack_id, reasoning, created_at)
+         VALUES (?, ?, ?, ?)`
+      )
+      .run(workspaceId, attackId, input.reasoning ?? null, now);
+    return {
+      attackId,
+      ledger,
+      meta: {
+        attackId,
+        ...(input.reasoning ? { reasoning: input.reasoning } : {}),
+        createdAt: now,
+      },
+    };
+  }
+
+  retractAttack(workspaceId: string, attackId: number): Ledger {
+    return this.dispatchOp(workspaceId, { tag: "retract_attack", attackId });
+  }
+
+  private getAllAttackMeta(workspaceId: string): Map<number, AttackMeta> {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM attack_meta WHERE workspace_id = ? ORDER BY attack_id ASC`
+      )
+      .all(workspaceId) as Array<Record<string, unknown>>;
+    const map = new Map<number, AttackMeta>();
+    for (const r of rows) {
+      const m: AttackMeta = {
+        attackId: Number(r.attack_id),
+        ...(r.reasoning ? { reasoning: String(r.reasoning) } : {}),
+        createdAt: String(r.created_at),
+      };
+      map.set(m.attackId, m);
+    }
+    return map;
   }
 
   private insertClaimMeta(
@@ -1097,6 +1175,7 @@ export class SqliteLedgerStore {
     const summary: LedgerSummary = summarizeLedger(ledger.claims);
     const evMetaMap = this.getAllEvidenceMeta(workspaceId);
     const clMetaMap = this.getAllClaimMeta(workspaceId);
+    const atkMetaMap = this.getAllAttackMeta(workspaceId);
 
     const evidence: HydratedEvidence[] = ledger.evidence.map(ev => ({
       ...ev,
@@ -1123,6 +1202,25 @@ export class SqliteLedgerStore {
         createdAt: workspace.createdAt,
       },
     }));
+
+    const attacks: HydratedAttack[] = ledger.attacks.map(a => {
+      const attacker = ledger.claims[a.attackerId];
+      const active =
+        !a.retracted &&
+        attacker !== undefined &&
+        isStandingStatus(attacker.status);
+      return {
+        ...a,
+        label: `A${a.id + 1}`,
+        attackerLabel: `C${a.attackerId + 1}`,
+        targetLabel: `C${a.targetClaimId + 1}`,
+        active,
+        meta: atkMetaMap.get(a.id) || {
+          attackId: a.id,
+          createdAt: workspace.createdAt,
+        },
+      };
+    });
 
     const scriptRuns = this.getScriptRuns(workspaceId);
     const scripts = this.getScripts(workspaceId).map(sc => {
@@ -1155,6 +1253,7 @@ export class SqliteLedgerStore {
       summary,
       evidence,
       claims,
+      attacks,
       messages: this.getMessages(workspaceId),
       scripts,
       scriptRuns,

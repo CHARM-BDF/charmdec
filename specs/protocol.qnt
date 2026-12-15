@@ -18,7 +18,7 @@ module protocol {
     Set("observed", "declared", "derived", "marked")
 
   pure val ALL_CLAIM_STATUSES: Set[ClaimStatus] =
-    Set("certified", "inferred", "unverified", "premise_failed", "rejected", "superseded", "retracted")
+    Set("certified", "inferred", "contested", "defeated", "unverified", "premise_failed", "rejected", "superseded", "retracted")
 
   pure val MAX_EVIDENCE: int = 4
   pure val MAX_CLAIMS: int = 5
@@ -135,7 +135,7 @@ module protocol {
   var mbtPremiseGroups: List[List[int]]
 
   action init = all {
-    ledger' = { evidence: [], claims: [] },
+    ledger' = { evidence: [], claims: [], attacks: [] },
     turn' = 1,
     nextCallId' = 0,
     pendingCalls' = Set(),
@@ -201,7 +201,7 @@ module protocol {
     }
     val nextEvList = recomputeEvidenceList(ledger.evidence.append(newEv))
     val nextClaims = recomputeClaimsList(nextEvList, ledger.claims)
-    val nextLedger = { evidence: nextEvList, claims: nextClaims }
+    val nextLedger = { evidence: nextEvList, claims: nextClaims, attacks: ledger.attacks }
     all {
       recordEvidence_requires(ledger, call.toolClass, st, call.derivedFrom),
       pendingCalls' = pendingCalls.exclude(Set(call)),
@@ -260,7 +260,7 @@ module protocol {
     )
     val nextEvList = recomputeEvidenceList(rawEv)
     val nextClaims = recomputeClaimsList(nextEvList, ledger.claims)
-    val nextLedger = { evidence: nextEvList, claims: nextClaims }
+    val nextLedger = { evidence: nextEvList, claims: nextClaims, attacks: ledger.attacks }
     all {
       retractEvidence_requires(ledger, evIdx),
       pendingCalls' = pendingCalls,
@@ -324,7 +324,7 @@ module protocol {
       retracted: false,
       status: finalSt,
     }
-    val nextLedger = { evidence: ledger.evidence, claims: ledger.claims.append(newClaim) }
+    val nextLedger = { evidence: ledger.evidence, claims: ledger.claims.append(newClaim), attacks: ledger.attacks }
     all {
       assertClaim_requires(ledger, kind, evOpt, anchorOk, hasLoc, premiseGroups),
       pendingCalls' = pendingCalls,
@@ -393,7 +393,7 @@ module protocol {
       retracted: false,
       status: finalSt,
     }
-    val nextLedger = { evidence: ledger.evidence, claims: recomputedPrior.append(replacement) }
+    val nextLedger = { evidence: ledger.evidence, claims: recomputedPrior.append(replacement), attacks: ledger.attacks }
     all {
       supersedeClaim_requires(ledger, oldId, kind, evOpt, anchorOk, hasLoc, premiseGroups),
       pendingCalls' = pendingCalls,
@@ -426,7 +426,7 @@ module protocol {
       else acc.append(c)
     )
     val nextClaims = recomputeClaimsList(ledger.evidence, markedClaims)
-    val nextLedger = { evidence: ledger.evidence, claims: nextClaims }
+    val nextLedger = { evidence: ledger.evidence, claims: nextClaims, attacks: ledger.attacks }
     all {
       retractClaim_requires(ledger, targetId),
       pendingCalls' = pendingCalls,
@@ -592,6 +592,8 @@ module protocol {
     val activeByStatus =
       countByStatus(ledger.claims, "certified") +
       countByStatus(ledger.claims, "inferred") +
+      countByStatus(ledger.claims, "contested") +
+      countByStatus(ledger.claims, "defeated") +
       countByStatus(ledger.claims, "unverified") +
       countByStatus(ledger.claims, "premise_failed") +
       countByStatus(ledger.claims, "rejected") +
