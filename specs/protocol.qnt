@@ -20,8 +20,12 @@ module protocol {
   pure val ALL_CLAIM_STATUSES: Set[ClaimStatus] =
     Set("certified", "inferred", "contested", "defeated", "unverified", "premise_failed", "rejected", "superseded", "retracted")
 
+  pure val ALL_ATTACK_KINDS: Set[AttackKind] =
+    Set("rebuts", "undercuts")
+
   pure val MAX_EVIDENCE: int = 4
   pure val MAX_CLAIMS: int = 5
+  pure val MAX_ATTACKS: int = 4
   pure val MAX_REPAIR_ROUNDS: int = 2
 
   type PendingCall = {
@@ -112,6 +116,94 @@ module protocol {
       acc.append(pickClaimFromSet(cands, c))
     )
 
+  // Dung 3-valued grounded extension + rebuttals + epistemic ceiling
+  pure def groundedAttackStep(
+    baseClaims: List[ClaimRecord],
+    attacks: List[AttackRecord],
+    states: List[TriState]
+  ): List[TriState] =
+    baseClaims.foldl([], (acc, c) =>
+      val i = acc.length()
+      val cur = states[i]
+      if (cur != "undecided")
+        acc.append(cur)
+      else {
+        val nxt =
+          if (c.premiseGroups.length() == 0)
+            if (hasInUndercutter(attacks, states, i, Absent)) "out"
+            else if (allUndercuttersOut(attacks, states, i, Absent)) "in"
+            else "undecided"
+          else
+            if (c.premiseGroups.indices().exists(g =>
+              c.premiseGroups[g].length() > 0 and
+              allPremisesIn(states, c.premiseGroups[g], i) and
+              allUndercuttersOut(attacks, states, i, Present({ id: g }))
+            )) "in"
+            else if (c.premiseGroups.indices().forall(g =>
+              c.premiseGroups[g].length() == 0 or
+              anyPremiseOut(states, c.premiseGroups[g], i) or
+              hasInUndercutter(attacks, states, i, Present({ id: g }))
+            )) "out"
+            else "undecided"
+        acc.append(nxt)
+      }
+    )
+
+  pure def applyDefeasibleAttacksList(
+    baseClaims: List[ClaimRecord],
+    attacks: List[AttackRecord]
+  ): List[ClaimRecord] =
+    if (attacks.length() == 0)
+      baseClaims
+    else {
+      val initStates: List[TriState] =
+        baseClaims.foldl([], (acc, c) =>
+          acc.append(if (c.status == "certified" or c.status == "inferred") "undecided" else "out")
+        )
+      val finalStates: List[TriState] =
+        baseClaims.foldl(initStates, (st, _c) =>
+          groundedAttackStep(baseClaims, attacks, st)
+        )
+      baseClaims.foldl([], (out, c) =>
+        val k = out.length()
+        val finalSt =
+          if (c.status != "certified" and c.status != "inferred")
+            c.status
+          else {
+            val tri = finalStates[k]
+            if (tri == "out")
+              if (c.premiseGroups.length() == 0 or
+                  c.premiseGroups.indices().exists(g =>
+                    c.premiseGroups[g].length() > 0 and allPremisesIn(finalStates, c.premiseGroups[g], k)
+                  ))
+                "defeated"
+              else
+                "premise_failed"
+            else if (tri == "undecided")
+              "contested"
+            else if (hasInRebutter(attacks, finalStates, k))
+              "contested"
+            else if (c.premiseGroups.length() == 0)
+              c.status
+            else if (not(hasHealthyPremiseGroup(out, c.premiseGroups, k)))
+              "premise_failed"
+            else if (
+              c.status == "certified" and
+              hasCertifiedPremiseGroup(out, c.premiseGroups, k) and
+              c.premiseGroups.indices().exists(g =>
+                c.premiseGroups[g].length() > 0 and
+                isGroupCertified(out, c.premiseGroups[g], k) and
+                allUndercuttersOut(attacks, finalStates, k, Present({ id: g }))
+              )
+            )
+              "certified"
+            else
+              "inferred"
+          }
+        out.append({ ...c, status: finalSt })
+      )
+    }
+
   // State variables
   var ledger: Ledger
   var turn: int
@@ -120,6 +212,7 @@ module protocol {
   var repairBudget: int
   var prevEvidenceLen: int
   var prevClaimsLen: int
+  var prevAttacksLen: int
   var lastAction: str
 
   // For MBT driver replay: concrete arguments of the last ledger-mutating op
@@ -142,6 +235,7 @@ module protocol {
     repairBudget' = MAX_REPAIR_ROUNDS,
     prevEvidenceLen' = 0,
     prevClaimsLen' = 0,
+    prevAttacksLen' = 0,
     lastAction' = "init",
     mbtOpTag' = "none",
     mbtToolClass' = "observation",
@@ -172,6 +266,7 @@ module protocol {
       repairBudget' = repairBudget,
       prevEvidenceLen' = ledger.evidence.length(),
       prevClaimsLen' = ledger.claims.length(),
+      prevAttacksLen' = ledger.attacks.length(),
       lastAction' = "startToolCall",
       mbtOpTag' = "noop",
       mbtToolClass' = tc,
@@ -200,7 +295,8 @@ module protocol {
       supersededBy: Absent,
     }
     val nextEvList = recomputeEvidenceList(ledger.evidence.append(newEv))
-    val nextClaims = recomputeClaimsList(nextEvList, ledger.claims)
+    val baseClaims = recomputeClaimsList(nextEvList, ledger.claims)
+    val nextClaims = applyDefeasibleAttacksList(baseClaims, ledger.attacks)
     val nextLedger = { evidence: nextEvList, claims: nextClaims, attacks: ledger.attacks }
     all {
       recordEvidence_requires(ledger, call.toolClass, st, call.derivedFrom),
@@ -211,6 +307,7 @@ module protocol {
       repairBudget' = repairBudget,
       prevEvidenceLen' = ledger.evidence.length(),
       prevClaimsLen' = ledger.claims.length(),
+      prevAttacksLen' = ledger.attacks.length(),
       lastAction' = "completeToolCall",
       mbtOpTag' = "record_evidence",
       mbtToolClass' = call.toolClass,
@@ -237,6 +334,7 @@ module protocol {
       repairBudget' = repairBudget,
       prevEvidenceLen' = ledger.evidence.length(),
       prevClaimsLen' = ledger.claims.length(),
+      prevAttacksLen' = ledger.attacks.length(),
       lastAction' = "cancelToolCall",
       mbtOpTag' = "noop",
       mbtToolClass' = mbtToolClass,
@@ -259,7 +357,8 @@ module protocol {
       if (ev.id == evIdx) acc.append({ ...ev, status: "retracted" }) else acc.append(ev)
     )
     val nextEvList = recomputeEvidenceList(rawEv)
-    val nextClaims = recomputeClaimsList(nextEvList, ledger.claims)
+    val baseClaims = recomputeClaimsList(nextEvList, ledger.claims)
+    val nextClaims = applyDefeasibleAttacksList(baseClaims, ledger.attacks)
     val nextLedger = { evidence: nextEvList, claims: nextClaims, attacks: ledger.attacks }
     all {
       retractEvidence_requires(ledger, evIdx),
@@ -270,6 +369,7 @@ module protocol {
       repairBudget' = repairBudget,
       prevEvidenceLen' = ledger.evidence.length(),
       prevClaimsLen' = ledger.claims.length(),
+      prevAttacksLen' = ledger.attacks.length(),
       lastAction' = "retractEvidenceAction",
       mbtOpTag' = "retract_evidence",
       mbtToolClass' = mbtToolClass,
@@ -302,14 +402,15 @@ module protocol {
       Set([]).union(singlePremises).union(conjPairPremises).union(disjPairPremises).union(badPremises)
     nondet premiseGroups = premiseGroupChoices.oneOf()
     val newId = ledger.claims.length()
+    val basePrior = recomputeClaimsList(ledger.evidence, ledger.claims)
     val hasEv = hasEvidenceId(ledger.evidence, evOpt)
     val tc = if (hasEv) ledger.evidence[OptId_id(evOpt)].toolClass else "unclassified"
     // Nondeterministically pick ANY kind/status permitted by the LemmaScript contracts!
     nondet effKind = allowedEffectiveKinds(kind, hasEv, tc).oneOf()
     nondet localSt = allowedLocalStatuses(effKind, ledger.evidence, evOpt, anchorOk, premiseGroups.length(), false, false).oneOf()
-    val ordered = allPremiseGroupsWellFormed(premiseGroups, newId, ledger.claims.length())
-    val brokenP = if (ordered and premiseGroups.length() > 0) not(hasHealthyPremiseGroup(ledger.claims, premiseGroups, newId)) else false
-    val inferredP = if (ordered and premiseGroups.length() > 0 and not(brokenP)) not(hasCertifiedPremiseGroup(ledger.claims, premiseGroups, newId)) else false
+    val ordered = allPremiseGroupsWellFormed(premiseGroups, newId, basePrior.length())
+    val brokenP = if (ordered and premiseGroups.length() > 0) not(hasHealthyPremiseGroup(basePrior, premiseGroups, newId)) else false
+    val inferredP = if (ordered and premiseGroups.length() > 0 and not(brokenP)) not(hasCertifiedPremiseGroup(basePrior, premiseGroups, newId)) else false
     nondet finalSt = allowedFinalStatuses(localSt, ordered, brokenP, inferredP).oneOf()
     val newClaim: ClaimRecord = {
       id: newId,
@@ -324,7 +425,8 @@ module protocol {
       retracted: false,
       status: finalSt,
     }
-    val nextLedger = { evidence: ledger.evidence, claims: ledger.claims.append(newClaim), attacks: ledger.attacks }
+    val nextClaims = applyDefeasibleAttacksList(basePrior.append(newClaim), ledger.attacks)
+    val nextLedger = { evidence: ledger.evidence, claims: nextClaims, attacks: ledger.attacks }
     all {
       assertClaim_requires(ledger, kind, evOpt, anchorOk, hasLoc, premiseGroups),
       pendingCalls' = pendingCalls,
@@ -334,6 +436,7 @@ module protocol {
       repairBudget' = repairBudget,
       prevEvidenceLen' = ledger.evidence.length(),
       prevClaimsLen' = ledger.claims.length(),
+      prevAttacksLen' = ledger.attacks.length(),
       lastAction' = "assertClaimAction",
       mbtOpTag' = "assert_claim",
       mbtToolClass' = mbtToolClass,
@@ -393,7 +496,8 @@ module protocol {
       retracted: false,
       status: finalSt,
     }
-    val nextLedger = { evidence: ledger.evidence, claims: recomputedPrior.append(replacement), attacks: ledger.attacks }
+    val nextClaims = applyDefeasibleAttacksList(recomputedPrior.append(replacement), ledger.attacks)
+    val nextLedger = { evidence: ledger.evidence, claims: nextClaims, attacks: ledger.attacks }
     all {
       supersedeClaim_requires(ledger, oldId, kind, evOpt, anchorOk, hasLoc, premiseGroups),
       pendingCalls' = pendingCalls,
@@ -403,6 +507,7 @@ module protocol {
       repairBudget' = repairBudget - 1,
       prevEvidenceLen' = ledger.evidence.length(),
       prevClaimsLen' = ledger.claims.length(),
+      prevAttacksLen' = ledger.attacks.length(),
       lastAction' = "supersedeClaimAction",
       mbtOpTag' = "supersede_claim",
       mbtToolClass' = mbtToolClass,
@@ -425,7 +530,8 @@ module protocol {
       if (c.id == targetId) acc.append({ ...c, retracted: true, status: "retracted" })
       else acc.append(c)
     )
-    val nextClaims = recomputeClaimsList(ledger.evidence, markedClaims)
+    val baseClaims = recomputeClaimsList(ledger.evidence, markedClaims)
+    val nextClaims = applyDefeasibleAttacksList(baseClaims, ledger.attacks)
     val nextLedger = { evidence: ledger.evidence, claims: nextClaims, attacks: ledger.attacks }
     all {
       retractClaim_requires(ledger, targetId),
@@ -436,6 +542,7 @@ module protocol {
       repairBudget' = repairBudget,
       prevEvidenceLen' = ledger.evidence.length(),
       prevClaimsLen' = ledger.claims.length(),
+      prevAttacksLen' = ledger.attacks.length(),
       lastAction' = "retractClaimAction",
       mbtOpTag' = "retract_claim",
       mbtToolClass' = mbtToolClass,
@@ -450,7 +557,87 @@ module protocol {
     }
   }
 
-  // Action 8: Advance to next conversation turn (evidence & claims persist!)
+  // Action 8: Assert a defeasible rebuts or undercuts attack between claims
+  action assertAttackAction = all {
+    ledger.claims.length() >= 2,
+    ledger.attacks.length() < MAX_ATTACKS,
+    nondet attackerId = ledger.claims.indices().oneOf()
+    nondet targetClaimId = ledger.claims.indices().oneOf()
+    nondet attackKind = ALL_ATTACK_KINDS.oneOf()
+    val grpChoices: Set[OptId] = Set(Absent, Present({ id: 0 }), Present({ id: 1 }))
+    nondet targetGroupIdx = grpChoices.oneOf()
+    val newAttack: AttackRecord = {
+      id: ledger.attacks.length(),
+      attackerId: attackerId,
+      targetClaimId: targetClaimId,
+      targetGroupIdx: targetGroupIdx,
+      kind: attackKind,
+      retracted: false,
+    }
+    val nextAttacks = ledger.attacks.append(newAttack)
+    val baseClaims = recomputeClaimsList(ledger.evidence, ledger.claims)
+    val nextClaims = applyDefeasibleAttacksList(baseClaims, nextAttacks)
+    val nextLedger = { evidence: ledger.evidence, claims: nextClaims, attacks: nextAttacks }
+    all {
+      assertAttack_requires(ledger, attackerId, targetClaimId, targetGroupIdx, attackKind),
+      pendingCalls' = pendingCalls,
+      nextCallId' = nextCallId,
+      ledger' = nextLedger,
+      turn' = turn,
+      repairBudget' = repairBudget,
+      prevEvidenceLen' = ledger.evidence.length(),
+      prevClaimsLen' = ledger.claims.length(),
+      prevAttacksLen' = ledger.attacks.length(),
+      lastAction' = "assertAttackAction",
+      mbtOpTag' = "assert_attack",
+      mbtToolClass' = mbtToolClass,
+      mbtEvStatus' = mbtEvStatus,
+      mbtDerivedFrom' = mbtDerivedFrom,
+      mbtTargetId' = targetClaimId,
+      mbtClaimKind' = mbtClaimKind,
+      mbtEvId' = mbtEvId,
+      mbtAnchorOk' = mbtAnchorOk,
+      mbtHasLocator' = mbtHasLocator,
+      mbtPremiseGroups' = mbtPremiseGroups,
+    }
+  }
+
+  // Action 9: Retract an attack -> may reinstate previously defeated/contested claims
+  action retractAttackAction = all {
+    ledger.attacks.length() > 0,
+    nondet attackIdx = ledger.attacks.indices().oneOf()
+    val nextAttacks = ledger.attacks.foldl([], (acc, a) =>
+      if (a.id == attackIdx) acc.append({ ...a, retracted: true })
+      else acc.append(a)
+    )
+    val baseClaims = recomputeClaimsList(ledger.evidence, ledger.claims)
+    val nextClaims = applyDefeasibleAttacksList(baseClaims, nextAttacks)
+    val nextLedger = { evidence: ledger.evidence, claims: nextClaims, attacks: nextAttacks }
+    all {
+      retractAttack_requires(ledger, attackIdx),
+      pendingCalls' = pendingCalls,
+      nextCallId' = nextCallId,
+      ledger' = nextLedger,
+      turn' = turn,
+      repairBudget' = repairBudget,
+      prevEvidenceLen' = ledger.evidence.length(),
+      prevClaimsLen' = ledger.claims.length(),
+      prevAttacksLen' = ledger.attacks.length(),
+      lastAction' = "retractAttackAction",
+      mbtOpTag' = "retract_attack",
+      mbtToolClass' = mbtToolClass,
+      mbtEvStatus' = mbtEvStatus,
+      mbtDerivedFrom' = mbtDerivedFrom,
+      mbtTargetId' = attackIdx,
+      mbtClaimKind' = mbtClaimKind,
+      mbtEvId' = mbtEvId,
+      mbtAnchorOk' = mbtAnchorOk,
+      mbtHasLocator' = mbtHasLocator,
+      mbtPremiseGroups' = mbtPremiseGroups,
+    }
+  }
+
+  // Action 10: Advance to next conversation turn (evidence & claims persist!)
   action nextTurn = all {
     turn < 4,
     pendingCalls' = pendingCalls,
@@ -460,6 +647,7 @@ module protocol {
     repairBudget' = MAX_REPAIR_ROUNDS,
     prevEvidenceLen' = ledger.evidence.length(),
     prevClaimsLen' = ledger.claims.length(),
+    prevAttacksLen' = ledger.attacks.length(),
     lastAction' = "nextTurn",
     mbtOpTag' = "noop",
     mbtToolClass' = mbtToolClass,
@@ -481,6 +669,8 @@ module protocol {
     assertClaimAction,
     supersedeClaimAction,
     retractClaimAction,
+    assertAttackAction,
+    retractAttackAction,
     nextTurn,
   }
 
@@ -491,8 +681,10 @@ module protocol {
   val AuditMonotonicity: bool = and {
     ledger.evidence.length() >= prevEvidenceLen,
     ledger.claims.length() >= prevClaimsLen,
+    ledger.attacks.length() >= prevAttacksLen,
     evidenceIdsWellFormed(ledger.evidence),
     claimIdsWellFormed(ledger.claims),
+    attackIdsWellFormed(ledger.attacks),
   }
 
   val EvidenceDerivationSoundness: bool =

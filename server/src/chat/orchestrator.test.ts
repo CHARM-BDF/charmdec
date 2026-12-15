@@ -472,3 +472,96 @@ test("ChatOrchestrator rejects stale supersession of an already-superseded claim
     store.close();
   }
 });
+
+test("ChatOrchestrator executes assert_attack (rebuts & undercuts) against the verified ledger", async () => {
+  const store = new SqliteLedgerStore(":memory:");
+  try {
+    const ws = store.createWorkspace("Chat Attack Test");
+    store.recordEvidence(ws.id, {
+      toolClass: "observation",
+      status: "valid",
+      derivedFrom: [],
+      toolName: "trial__lookup",
+      args: {},
+      contentText: "Result A; Result B; Confounder C",
+    });
+    store.assertClaim(ws.id, {
+      claimedKind: "observed",
+      evidenceId: { tag: "present", id: 0 },
+      anchorVerified: true,
+      hasLocator: false,
+      premises: [],
+      statement: "Result A",
+    });
+    store.assertClaim(ws.id, {
+      claimedKind: "observed",
+      evidenceId: { tag: "present", id: 0 },
+      anchorVerified: true,
+      hasLocator: false,
+      premises: [],
+      statement: "Result B",
+    });
+    store.assertClaim(ws.id, {
+      claimedKind: "marked",
+      evidenceId: { tag: "absent" },
+      anchorVerified: false,
+      hasLocator: false,
+      premises: [1],
+      statement: "Generalization from B",
+    });
+
+    const orch = new ChatOrchestrator(store, createMockExecutor());
+    const provider = createScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          toolCall: {
+            id: "a1",
+            name: "assert_attack",
+            arguments: {
+              attackerId: "C3",
+              targetClaimId: "C1",
+              kind: "rebuts",
+              reasoning: "Generalization from B rebuts A",
+            },
+          },
+        },
+        { type: "done" },
+      ],
+      [
+        {
+          type: "tool_call",
+          toolCall: {
+            id: "a2",
+            name: "assert_attack",
+            arguments: {
+              attackerId: "C2",
+              targetClaimId: "C3",
+              targetGroupIdx: 0,
+              kind: "undercuts",
+              reasoning: "Confounder breaks inference to C3",
+            },
+          },
+        },
+        { type: "done" },
+      ],
+      [{ type: "delta", content: "Attack registered." }, { type: "done" }],
+    ]);
+
+    for await (const _ev of orch.runTurn({
+      workspaceId: ws.id,
+      userMessage: "Evaluate controversy",
+      provider,
+      mcpTools: [],
+    })) {
+      // consume stream
+    }
+
+    const ledger = store.getLedger(ws.id);
+    assert.equal(ledger.attacks.length, 2);
+    assert.equal(ledger.claims[2].status, "defeated");
+    assert.equal(ledger.claims[0].status, "certified"); // reinstated!
+  } finally {
+    store.close();
+  }
+});

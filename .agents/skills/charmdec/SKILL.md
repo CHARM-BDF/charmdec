@@ -41,9 +41,11 @@ dumping long walls of raw tool JSON into chat.
    - Call `charmdec_get_workspace` and inspect:
      - `annotations` with `status: "open"` (prioritize `disputed` items and
        workspace directives).
-     - Existing `evidence` (`E#`), `claims` (`C#`), and `views` (reuse existing
-       `slug`s when updating views rather than duplicating cards).
-     - Ledger health (`premiseFailed`, `rejected`, `unverified`, `error` evidence).
+     - Existing `evidence` (`E#`), `claims` (`C#`), `attacks` (`A#`), and
+       `views` (reuse existing `slug`s when updating views rather than
+       duplicating cards).
+     - Ledger health (`contested`, `defeated`, `premiseFailed`, `rejected`,
+       `unverified`, `error` evidence).
 
 2. **Gather Evidence & Compute Deterministically**
    - Discover available biomedical tools with `charmdec_list_tools`.
@@ -81,6 +83,27 @@ dumping long walls of raw tool JSON into chat.
    - If a claim lands `unverified` or `rejected`, inspect the returned witness
      reason and revise using `supersedes` (in `assisted` mode) rather than
      leaving broken claims unaddressed.
+
+   **Model Controversies Explicitly with Defeasible Attacks (`charmdec_assert_attack`):**
+   - Whenever evidence reveals conflicting trials, methodological confounders,
+     broken surrogate bridges, retracted papers, or clinical safety exclusions,
+     assert formal dialectical edges with `charmdec_assert_attack` (and retract
+     obsolete attacks with `charmdec_retract({ workspaceId, attackId: "A#" })`):
+     - **`kind: "rebuts"` (attacks the conclusion):** Counter-evidence supports
+       the opposite conclusion. Marks the target **`contested`** (still standing,
+       highlighted with `⚔`) and caps any downstream `derived` claim over it at
+       `inferred`.
+     - **`kind: "undercuts"` (attacks the inference link / warrant):** Even if
+       the target's premises are true, the generalization or warrant fails here
+       (e.g., enrollment-age confounder, route-of-administration difference,
+       surrogate-endpoint failure, or paper retraction). Pass optional 0-based
+       `targetGroupIdx` to undercut a single disjunctive `premiseGroups` path, or
+       omit it to undercut the whole claim. Marks the target **`defeated`** when
+       all support paths are undercut, which automatically deactivates any
+       outgoing attacks from that target and **reinstates** what it attacked.
+     - Note: `charmdec_prepare_promotion` automatically excludes `defeated`
+       claims (always) and `contested` claims (by default unless
+       `includeDisputed: true`).
 
 4. **Publish Live Visual Views to the Canvas**
    - Use `charmdec_publish_view` with stable `slug`s so the UI updates cleanly

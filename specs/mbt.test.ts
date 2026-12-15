@@ -10,6 +10,7 @@ import {
   type LedgerOp,
 } from "../core/src/ops.js";
 import type {
+  AttackKind,
   ClaimKind,
   EvidenceStatus,
   OptId,
@@ -49,6 +50,14 @@ function normalizeSpecLedger(rawLedger: unknown): Ledger {
       retracted: boolean;
       status: Ledger["claims"][number]["status"];
     }>;
+    attacks: Array<{
+      id: number;
+      attackerId: number;
+      targetClaimId: number;
+      targetGroupIdx: unknown;
+      kind: AttackKind;
+      retracted: boolean;
+    }>;
   };
   return {
     evidence: l.evidence.map(ev => ({
@@ -71,7 +80,14 @@ function normalizeSpecLedger(rawLedger: unknown): Ledger {
       retracted: c.retracted,
       status: c.status,
     })),
-    attacks: [],
+    attacks: (l.attacks || []).map(a => ({
+      id: a.id,
+      attackerId: a.attackerId,
+      targetClaimId: a.targetClaimId,
+      targetGroupIdx: decodeOptId(a.targetGroupIdx),
+      kind: a.kind,
+      retracted: a.retracted,
+    })),
   };
 }
 
@@ -118,6 +134,8 @@ test("quint-connect MBT: real TypeScript LedgerStore matches Quint protocol acro
       "assertClaimAction",
       "supersedeClaimAction",
       "retractClaimAction",
+      "assertAttackAction",
+      "retractAttackAction",
       "nextTurn",
     ],
     createDriver: () => {
@@ -175,6 +193,23 @@ test("quint-connect MBT: real TypeScript LedgerStore matches Quint protocol acro
               store.dispatch({
                 tag: "retract_claim",
                 claimId: picks.targetId as number,
+              });
+              return;
+            }
+            case "assertAttackAction": {
+              store.dispatch({
+                tag: "assert_attack",
+                attackerId: picks.attackerId as number,
+                targetClaimId: picks.targetClaimId as number,
+                targetGroupIdx: decodeOptId(picks.targetGroupIdx),
+                kind: picks.attackKind as AttackKind,
+              });
+              return;
+            }
+            case "retractAttackAction": {
+              store.dispatch({
+                tag: "retract_attack",
+                attackId: picks.attackIdx as number,
               });
               return;
             }

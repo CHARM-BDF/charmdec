@@ -472,3 +472,92 @@ test("buildEigeniusPromotionBundle excludes claims whose only premise path is di
     store.close();
   }
 });
+
+test("buildEigeniusPromotionBundle excludes defeated claims always and contested claims unless includeDisputed is set", () => {
+  const store = new SqliteLedgerStore(":memory:");
+  try {
+    const ws = store.createWorkspace("Defeasible Promotion Guard");
+    const ev = store.recordEvidence(ws.id, {
+      toolClass: "observation",
+      status: "valid",
+      derivedFrom: [],
+      toolName: "trial__lookup",
+      args: {},
+      contentText: '{"a":1,"b":2,"c":3}',
+    });
+
+    const c1 = store.assertClaim(ws.id, {
+      claimedKind: "observed",
+      evidenceId: { tag: "present", id: ev.evidenceId },
+      anchorVerified: true,
+      hasLocator: false,
+      premises: [],
+      statement: "C1 standing fact",
+    });
+    const c2 = store.assertClaim(ws.id, {
+      claimedKind: "observed",
+      evidenceId: { tag: "present", id: ev.evidenceId },
+      anchorVerified: true,
+      hasLocator: false,
+      premises: [],
+      statement: "C2 rebutted fact",
+    });
+    const c3 = store.assertClaim(ws.id, {
+      claimedKind: "marked",
+      evidenceId: { tag: "absent" },
+      anchorVerified: false,
+      hasLocator: false,
+      premises: [c1.claimId],
+      statement: "C3 defeated bridge",
+    });
+
+    // C1 rebuts C2 -> C2 contested; C1 undercuts C3 -> C3 defeated
+    store.assertAttack(ws.id, {
+      attackerId: c1.claimId,
+      targetClaimId: c2.claimId,
+      targetGroupIdx: null,
+      kind: "rebuts",
+    });
+    store.assertAttack(ws.id, {
+      attackerId: c1.claimId,
+      targetClaimId: c3.claimId,
+      targetGroupIdx: 0,
+      kind: "undercuts",
+    });
+
+    const snap = store.getWorkspaceSnapshot(ws.id)!;
+    assert.equal(snap.claims[c2.claimId].status, "contested");
+    assert.equal(snap.claims[c3.claimId].status, "defeated");
+
+    // Default bundle excludes both contested C2 and defeated C3
+    const defaultBundle = buildEigeniusPromotionBundle(snap, {
+      includeInferred: true,
+      ontologyMode: "prov",
+    });
+    const defaultIds = new Set(
+      defaultBundle.manifest
+        .filter(m => m.targetType === "claim")
+        .map(m => Number(m.targetId))
+    );
+    assert.equal(defaultIds.has(c1.claimId), true);
+    assert.equal(defaultIds.has(c2.claimId), false);
+    assert.equal(defaultIds.has(c3.claimId), false);
+
+    // Even with includeDisputed: true, defeated C3 stays excluded while contested C2 is allowed
+    const withDisputed = buildEigeniusPromotionBundle(snap, {
+      includeInferred: true,
+      includeDisputed: true,
+      ontologyMode: "prov",
+    });
+    const disputedIds = new Set(
+      withDisputed.manifest
+        .filter(m => m.targetType === "claim")
+        .map(m => Number(m.targetId))
+    );
+    assert.equal(disputedIds.has(c1.claimId), true);
+    assert.equal(disputedIds.has(c2.claimId), true);
+    assert.equal(disputedIds.has(c3.claimId), false);
+  } finally {
+    store.close();
+  }
+});
