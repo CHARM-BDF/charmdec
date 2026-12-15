@@ -17,6 +17,8 @@ export const TOOL_CLASS_BADGE: Record<ToolClass, string> = {
 export const STATUS_BADGE: Record<ClaimStatus, string> = {
   certified: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-500/30",
   inferred: "bg-sky-500/15 text-sky-700 dark:text-sky-300 ring-1 ring-sky-500/30",
+  contested: "bg-amber-500/15 text-amber-800 dark:text-amber-300 ring-1 ring-rose-500/40",
+  defeated: "bg-rose-600/15 text-rose-700 dark:text-rose-300 ring-1 ring-rose-600/40 line-through",
   unverified: "bg-amber-500/15 text-amber-700 dark:text-amber-300 ring-1 ring-amber-500/30",
   premise_failed: "bg-rose-500/15 text-rose-700 dark:text-rose-300 ring-1 ring-rose-500/30",
   rejected: "bg-red-500/15 text-red-700 dark:text-red-300 ring-1 ring-red-500/30",
@@ -27,6 +29,8 @@ export const STATUS_BADGE: Record<ClaimStatus, string> = {
 export const STATUS_BORDER: Record<ClaimStatus, string> = {
   certified: "border-emerald-400 dark:border-emerald-700",
   inferred: "border-sky-400 dark:border-sky-700",
+  contested: "border-amber-500 dark:border-amber-600",
+  defeated: "border-rose-600 dark:border-rose-700",
   unverified: "border-amber-400 dark:border-amber-600",
   premise_failed: "border-rose-400 dark:border-rose-600",
   rejected: "border-red-500 dark:border-red-600",

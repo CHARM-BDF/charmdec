@@ -5,6 +5,8 @@ import {
   AlertTriangle,
   XCircle,
   ShieldAlert,
+  ShieldOff,
+  Swords,
   History,
   ExternalLink,
   Zap,
@@ -28,6 +30,10 @@ function ClaimStatusIcon({ status }: { status: ClaimStatus }) {
       return <CheckCircle2 size={13} className="text-emerald-500 flex-shrink-0" />;
     case "inferred":
       return <Sparkles size={13} className="text-sky-500 flex-shrink-0" />;
+    case "contested":
+      return <Swords size={13} className="text-amber-600 dark:text-amber-400 flex-shrink-0" />;
+    case "defeated":
+      return <ShieldOff size={13} className="text-rose-600 flex-shrink-0" />;
     case "unverified":
       return <AlertTriangle size={13} className="text-amber-500 flex-shrink-0" />;
     case "premise_failed":
@@ -94,6 +100,8 @@ export default function ClaimsTab() {
             <option value="all">All statuses</option>
             <option value="certified">certified</option>
             <option value="inferred">inferred</option>
+            <option value="contested">contested</option>
+            <option value="defeated">defeated</option>
             <option value="unverified">unverified</option>
             <option value="premise_failed">premise-failed</option>
             <option value="rejected">rejected</option>

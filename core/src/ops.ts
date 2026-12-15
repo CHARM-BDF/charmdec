@@ -1,11 +1,15 @@
 import {
+  assertAttack,
   assertClaim,
   emptyLedger,
   recordEvidence,
+  retractAttack,
   retractClaim,
   retractEvidence,
   summarizeLedger,
   supersedeClaim,
+  type AttackKind,
+  type AttackRecord,
   type ClaimKind,
   type EvidenceStatus,
   type Ledger,
@@ -74,6 +78,17 @@ export type LedgerOp =
   | {
       tag: "retract_claim";
       claimId: number;
+    }
+  | {
+      tag: "assert_attack";
+      attackerId: number;
+      targetClaimId: number;
+      targetGroupIdx: OptId;
+      kind: AttackKind;
+    }
+  | {
+      tag: "retract_attack";
+      attackId: number;
     };
 
 export function apply(ledger: Ledger, op: LedgerOp): Ledger {
@@ -103,6 +118,16 @@ export function apply(ledger: Ledger, op: LedgerOp): Ledger {
       );
     case "retract_claim":
       return retractClaim(ledger, op.claimId);
+    case "assert_attack":
+      return assertAttack(
+        ledger,
+        op.attackerId,
+        op.targetClaimId,
+        op.targetGroupIdx,
+        op.kind
+      );
+    case "retract_attack":
+      return retractAttack(ledger, op.attackId);
   }
 }
 
@@ -155,5 +180,7 @@ export {
   assertClaim,
   supersedeClaim,
   retractClaim,
+  assertAttack,
+  retractAttack,
 };
-export type { Ledger, LedgerSummary };
+export type { Ledger, LedgerSummary, AttackKind, AttackRecord };

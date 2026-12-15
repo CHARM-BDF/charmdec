@@ -16,6 +16,8 @@ import {
   Sparkles,
   XCircle,
   ShieldAlert,
+  ShieldOff,
+  Swords,
   Ban,
   History,
   Layers,
@@ -62,7 +64,18 @@ interface GraphEdge {
   id: string;
   from: string;
   to: string;
-  kind: "derives" | "grounds" | "premise" | "cites" | "supersedes" | "promotes";
+  kind:
+    | "derives"
+    | "grounds"
+    | "premise"
+    | "cites"
+    | "supersedes"
+    | "promotes"
+    | "rebuts"
+    | "undercuts";
+  attackId?: number;
+  attackLabel?: string;
+  attackReasoning?: string;
 }
 
 function extractViewRefs(view: CanvasViewRecord): {
@@ -109,6 +122,10 @@ function claimStatusDot(status: ClaimStatus) {
       return <CheckCircle2 size={12} className="text-emerald-500 flex-shrink-0" />;
     case "inferred":
       return <Sparkles size={12} className="text-sky-500 flex-shrink-0" />;
+    case "contested":
+      return <Swords size={12} className="text-amber-600 dark:text-amber-400 flex-shrink-0" />;
+    case "defeated":
+      return <ShieldOff size={12} className="text-rose-600 flex-shrink-0" />;
     case "unverified":
       return <AlertTriangle size={12} className="text-amber-500 flex-shrink-0" />;
     case "premise_failed":
@@ -147,10 +164,13 @@ export default function EvidenceGraph() {
   const impactHighlightClaimIds = useWorkspaceStore(s => s.impactHighlightClaimIds);
   const whatIfEvidenceIds = useWorkspaceStore(s => s.whatIfEvidenceIds);
   const whatIfClaimIds = useWorkspaceStore(s => s.whatIfClaimIds);
+  const whatIfAttackIds = useWorkspaceStore(s => s.whatIfAttackIds);
+  const whatIfUndercuts = useWorkspaceStore(s => s.whatIfUndercuts);
   const whatIfMode = useWorkspaceStore(s => s.whatIfMode);
   const setWhatIfMode = useWorkspaceStore(s => s.setWhatIfMode);
   const toggleWhatIfEvidence = useWorkspaceStore(s => s.toggleWhatIfEvidence);
   const toggleWhatIfClaim = useWorkspaceStore(s => s.toggleWhatIfClaim);
+  const toggleWhatIfAttack = useWorkspaceStore(s => s.toggleWhatIfAttack);
   const showSuperseded = useWorkspaceStore(s => s.showSuperseded);
   const setShowSuperseded = useWorkspaceStore(s => s.setShowSuperseded);
   const focusEvidence = useWorkspaceStore(s => s.focusEvidence);
@@ -163,7 +183,10 @@ export default function EvidenceGraph() {
   const [showFailedEv, setShowFailedEv] = useState(false);
   const [showViewsCol, setShowViewsCol] = useState(true);
   const [showEigeniusCol, setShowEigeniusCol] = useState(true);
+  const [showAttacks, setShowAttacks] = useState(true);
+  const [focusAttacksOnly, setFocusAttacksOnly] = useState(false);
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+  const [hoveredAttackId, setHoveredAttackId] = useState<number | null>(null);
 
   // Pan & Zoom state
   const containerRef = useRef<HTMLDivElement>(null);
@@ -554,6 +577,25 @@ export default function EvidenceGraph() {
       }
     }
 
+    if (showAttacks) {
+      for (const atk of snapshot.attacks || []) {
+        if (atk.retracted && !showSuperseded) continue;
+        const fromKey = `cl:${atk.attackerId}`;
+        const toKey = `cl:${atk.targetClaimId}`;
+        if (nodeMap.has(fromKey) && nodeMap.has(toKey)) {
+          allEdges.push({
+            id: `atk:${atk.id}`,
+            from: fromKey,
+            to: toKey,
+            kind: atk.kind,
+            attackId: atk.id,
+            attackLabel: atk.label,
+            attackReasoning: atk.meta.reasoning,
+          });
+        }
+      }
+    }
+
     for (const v of visibleViews) {
       const refs = extractViewRefs(v);
       const claimEvIds = new Set<number>();
@@ -626,6 +668,7 @@ export default function EvidenceGraph() {
     showSuperseded,
     showViewsCol,
     showEigeniusCol,
+    showAttacks,
     eigeniusLayers,
   ]);
 
@@ -729,11 +772,58 @@ export default function EvidenceGraph() {
             snapshot.ledger,
             snapshot.promotions,
             whatIfEvidenceIds,
-            whatIfClaimIds
+            whatIfClaimIds,
+            whatIfAttackIds,
+            whatIfUndercuts
           )
-        : simulateRetractions({ evidence: [], claims: [] }, [], [], []),
-    [snapshot, whatIfEvidenceIds, whatIfClaimIds]
+        : simulateRetractions(
+            { evidence: [], claims: [], attacks: [] },
+            [],
+            [],
+            []
+          ),
+    [
+      snapshot,
+      whatIfEvidenceIds,
+      whatIfClaimIds,
+      whatIfAttackIds,
+      whatIfUndercuts,
+    ]
   );
+
+  const {
+    nonRetractedAttackCount,
+    rebutsCount,
+    undercutsCount,
+    attackNodeKeys,
+    incomingAttackCountsByClaim,
+  } = useMemo(() => {
+    const active = (snapshot?.attacks || []).filter(a => !a.retracted);
+    const keys = new Set<string>();
+    const byClaim = new Map<number, { rebuts: number; undercuts: number }>();
+    let rebuts = 0;
+    let undercuts = 0;
+    for (const a of active) {
+      keys.add(`cl:${a.attackerId}`);
+      keys.add(`cl:${a.targetClaimId}`);
+      const prev = byClaim.get(a.targetClaimId) || { rebuts: 0, undercuts: 0 };
+      if (a.kind === "rebuts") {
+        rebuts++;
+        prev.rebuts++;
+      } else {
+        undercuts++;
+        prev.undercuts++;
+      }
+      byClaim.set(a.targetClaimId, prev);
+    }
+    return {
+      nonRetractedAttackCount: active.length,
+      rebutsCount: rebuts,
+      undercutsCount: undercuts,
+      attackNodeKeys: keys,
+      incomingAttackCountsByClaim: byClaim,
+    };
+  }, [snapshot?.attacks]);
 
   const impactSet = useMemo(() => {
     const s = new Set(impactHighlightClaimIds.map(id => `cl:${id}`));
@@ -841,6 +931,15 @@ export default function EvidenceGraph() {
   }
 
   const edgeStroke = (edge: GraphEdge, highlighted: boolean) => {
+    if (edge.kind === "undercuts" || edge.kind === "rebuts") {
+      const active =
+        edge.attackId !== undefined
+          ? whatIfSim.simulatedAttackActive.get(edge.attackId) ?? false
+          : true;
+      if (!active) return "#a1a1aa";
+      if (edge.kind === "undercuts") return highlighted ? "#be123c" : "#e11d48";
+      return highlighted ? "#b45309" : "#d97706";
+    }
     if (edge.kind === "derives") return highlighted ? "#0d9488" : "#5eead4";
     if (edge.kind === "premise") return highlighted ? "#0284c7" : "#7dd3fc";
     if (edge.kind === "cites") return highlighted ? "#6366f1" : "#a5b4fc";
@@ -894,6 +993,44 @@ export default function EvidenceGraph() {
               {showFailedEv ? "Showing" : "Hidden"} gaps ({failedOrEmptyCount})
             </span>
           </button>
+        )}
+
+        {nonRetractedAttackCount > 0 && (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setShowAttacks(v => {
+                  if (v) setFocusAttacksOnly(false);
+                  return !v;
+                });
+              }}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border shadow-sm backdrop-blur transition-colors ${
+                showAttacks
+                  ? "bg-rose-50/95 border-rose-300 text-rose-800 dark:bg-rose-950/80 dark:border-rose-800 dark:text-rose-300"
+                  : "bg-white/90 border-zinc-200 text-zinc-600 hover:text-zinc-900 dark:bg-zinc-900/90 dark:border-zinc-700 dark:text-zinc-300"
+              }`}
+            >
+              <Swords size={12} />
+              <span>
+                Attacks ({rebutsCount} rebuts · {undercutsCount} undercuts)
+              </span>
+            </button>
+            {showAttacks && (
+              <button
+                type="button"
+                onClick={() => setFocusAttacksOnly(v => !v)}
+                title="Highlight dialectical rebuts & undercuts arcs and dim other edges"
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border shadow-sm backdrop-blur transition-colors ${
+                  focusAttacksOnly
+                    ? "bg-amber-500 border-amber-600 text-white"
+                    : "bg-white/90 border-zinc-200 text-zinc-600 hover:text-zinc-900 dark:bg-zinc-900/90 dark:border-zinc-700 dark:text-zinc-300"
+                }`}
+              >
+                <span>{focusAttacksOnly ? "Showing Attacks Only" : "Focus Attacks"}</span>
+              </button>
+            )}
+          </>
         )}
 
         {snapshot.views.length > 0 && (
@@ -1031,6 +1168,39 @@ export default function EvidenceGraph() {
               >
                 <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="currentColor" />
               </marker>
+              <marker
+                id="arrow-undercut"
+                viewBox="0 0 10 10"
+                refX="8"
+                refY="5"
+                markerWidth="6"
+                markerHeight="6"
+                orient="auto"
+              >
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#e11d48" />
+              </marker>
+              <marker
+                id="arrow-rebut"
+                viewBox="0 0 10 10"
+                refX="8"
+                refY="5"
+                markerWidth="6"
+                markerHeight="6"
+                orient="auto"
+              >
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#d97706" />
+              </marker>
+              <marker
+                id="arrow-inactive"
+                viewBox="0 0 10 10"
+                refX="8"
+                refY="5"
+                markerWidth="5"
+                markerHeight="5"
+                orient="auto"
+              >
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#a1a1aa" />
+              </marker>
             </defs>
 
             {edges.map(edge => {
@@ -1038,17 +1208,65 @@ export default function EvidenceGraph() {
               const to = nodeByKey.get(edge.to);
               if (!from || !to) return null;
 
-              const x1 = from.x + from.width;
-              const y1 = from.y + from.height / 2;
-              const x2 = to.x;
-              const y2 = to.y + to.height / 2;
-              const dx = Math.max(44, (x2 - x1) * 0.48);
-              const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+              const isAttack =
+                edge.kind === "rebuts" || edge.kind === "undercuts";
+              const attackActive = isAttack
+                ? edge.attackId !== undefined
+                  ? whatIfSim.simulatedAttackActive.get(edge.attackId) ?? false
+                  : true
+                : true;
 
-              const isFocusActive = focusKey !== null;
-              const isHighlighted = isFocusActive && activeEdges.has(edge.id);
-              const isDimmed = isFocusActive && !isHighlighted;
+              let d: string;
+              if (isAttack && from.col === to.col) {
+                const x1 = from.x + from.width;
+                const y1 = from.y + from.height / 2;
+                const x2 = to.x + to.width;
+                const y2 = to.y + to.height / 2;
+                const arcOut = Math.min(96, 52 + Math.abs(y2 - y1) * 0.16);
+                d = `M ${x1} ${y1} C ${x1 + arcOut} ${y1}, ${x2 + arcOut} ${y2}, ${x2} ${y2}`;
+              } else if (isAttack && from.col > to.col) {
+                const x1 = from.x;
+                const y1 = from.y + from.height / 2;
+                const x2 = to.x + to.width;
+                const y2 = to.y + to.height / 2;
+                const dx = Math.max(52, (x1 - x2) * 0.48);
+                const lift = y1 === y2 ? -64 : (edge.kind === "rebuts" ? -34 : 0);
+                d = `M ${x1} ${y1} C ${x1 - dx} ${y1 + lift}, ${x2 + dx} ${y2 + lift}, ${x2} ${y2}`;
+              } else {
+                const x1 = from.x + from.width;
+                const y1 = from.y + from.height / 2;
+                const x2 = to.x;
+                const y2 = to.y + to.height / 2;
+                const dx = Math.max(44, (x2 - x1) * 0.48);
+                d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+              }
+
+              const isAttackHovered =
+                hoveredAttackId !== null && edge.attackId === hoveredAttackId;
+              const isFocusActive = focusKey !== null || hoveredAttackId !== null;
+              const isHighlighted =
+                isAttackHovered ||
+                (focusKey !== null && activeEdges.has(edge.id));
+              const isDimmed =
+                (focusAttacksOnly && !isAttack) ||
+                (isFocusActive && !isHighlighted);
               const stroke = edgeStroke(edge, isHighlighted);
+
+              const dashArray = isAttack
+                ? attackActive
+                  ? "6 4"
+                  : "3 4"
+                : edge.kind === "derives" || edge.kind === "supersedes"
+                  ? "5 4"
+                  : undefined;
+
+              const markerEnd = isAttack
+                ? !attackActive
+                  ? "url(#arrow-inactive)"
+                  : edge.kind === "undercuts"
+                    ? "url(#arrow-undercut)"
+                    : "url(#arrow-rebut)"
+                : undefined;
 
               return (
                 <path
@@ -1056,13 +1274,32 @@ export default function EvidenceGraph() {
                   d={d}
                   fill="none"
                   stroke={stroke}
-                  strokeWidth={isHighlighted ? 2.5 : 1.5}
-                  strokeDasharray={
-                    edge.kind === "derives" || edge.kind === "supersedes"
-                      ? "5 4"
-                      : undefined
+                  strokeWidth={
+                    isAttack
+                      ? isHighlighted || focusAttacksOnly
+                        ? 2.75
+                        : attackActive
+                          ? 1.75
+                          : 1.3
+                      : isHighlighted
+                        ? 2.5
+                        : 1.5
                   }
-                  opacity={isDimmed ? 0.1 : isHighlighted ? 0.95 : 0.6}
+                  strokeDasharray={dashArray}
+                  markerEnd={markerEnd}
+                  opacity={
+                    isDimmed
+                      ? 0.08
+                      : isHighlighted || focusAttacksOnly
+                        ? isAttack && !attackActive
+                          ? 0.65
+                          : 0.95
+                        : isAttack
+                          ? attackActive
+                            ? 0.45
+                            : 0.22
+                          : 0.55
+                  }
                   className="transition-all duration-150"
                 />
               );
@@ -1072,9 +1309,19 @@ export default function EvidenceGraph() {
           {/* HTML Nodes Layer */}
           {nodes.map(node => {
             const isSelected = selectedKey === node.key;
-            const isFocusActive = focusKey !== null;
-            const isHighlighted = isFocusActive && activeNodes.has(node.key);
-            const isDimmed = isFocusActive && !isHighlighted;
+            const hoveredAtkEdge =
+              hoveredAttackId !== null
+                ? edges.find(e => e.attackId === hoveredAttackId)
+                : undefined;
+            const isFocusActive = focusKey !== null || hoveredAtkEdge !== undefined;
+            const isHighlighted =
+              (hoveredAtkEdge !== undefined &&
+                (hoveredAtkEdge.from === node.key ||
+                  hoveredAtkEdge.to === node.key)) ||
+              (focusKey !== null && activeNodes.has(node.key));
+            const isDimmed =
+              (focusAttacksOnly && !attackNodeKeys.has(node.key)) ||
+              (isFocusActive && !isHighlighted);
             const isImpacted = impactSet.has(node.key);
             const ann = annotationCounts.get(node.key);
             const promo = promotionsByKey.get(node.key);
@@ -1203,7 +1450,13 @@ export default function EvidenceGraph() {
 
             if (node.kind === "claim" && node.claim) {
               const c = node.claim;
+              const effectiveStatus =
+                whatIfSim.simulatedClaimStatus.get(c.id) ?? c.status;
               const isSimDirect = whatIfSim.simulatedClaimIds.has(c.id);
+              const isReinstated = whatIfSim.reinstatedClaimIds.has(c.id);
+              const isNewlyContested = whatIfSim.newlyContestedClaimIds.has(c.id);
+              const isDefeated = effectiveStatus === "defeated";
+              const isContested = effectiveStatus === "contested";
               const degraded = whatIfSim.degradedClaimIds.get(c.id);
               return (
                 <button
@@ -1231,27 +1484,33 @@ export default function EvidenceGraph() {
                     height: node.height,
                   }}
                   className={`absolute text-left rounded-xl border bg-white dark:bg-zinc-900 px-3 py-2 shadow-sm transition-all duration-150 flex flex-col justify-between ${
-                    isSimDirect
-                      ? "border-dashed border-amber-500 ring-2 ring-amber-400/60 bg-amber-50/70 dark:bg-amber-950/40"
-                      : isImpacted
-                        ? "border-rose-500 ring-2 ring-rose-500/60 bg-rose-50/70 dark:bg-rose-950/40"
-                        : degraded
-                          ? "border-dashed border-amber-400 ring-1 ring-amber-400/50 bg-amber-50/40 dark:bg-amber-950/25"
-                          : isSelected
-                            ? "border-emerald-500 ring-2 ring-emerald-500/50 shadow-md"
-                            : isHighlighted
-                              ? "border-sky-400/80 ring-1 ring-sky-400/50 shadow"
-                              : "border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 hover:shadow-md"
+                    isReinstated
+                      ? "border-emerald-500 ring-2 ring-emerald-500/60 bg-emerald-50/75 dark:bg-emerald-950/40"
+                      : isSimDirect
+                        ? "border-dashed border-amber-500 ring-2 ring-amber-400/60 bg-amber-50/70 dark:bg-amber-950/40"
+                        : isImpacted || isDefeated
+                          ? "border-dashed border-rose-500 ring-2 ring-rose-500/50 bg-rose-50/70 dark:bg-rose-950/40"
+                          : isContested
+                            ? "border-amber-500 ring-1 ring-rose-400/60 bg-amber-50/50 dark:bg-amber-950/25"
+                            : degraded
+                              ? "border-dashed border-amber-400 ring-1 ring-amber-400/50 bg-amber-50/40 dark:bg-amber-950/25"
+                              : isSelected
+                                ? "border-emerald-500 ring-2 ring-emerald-500/50 shadow-md"
+                                : isHighlighted
+                                  ? "border-sky-400/80 ring-1 ring-sky-400/50 shadow"
+                                  : "border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 hover:shadow-md"
                   } ${isDimmed ? "opacity-25" : "opacity-100"}`}
                 >
                   <div className="flex items-center justify-between gap-1.5">
                     <div className="flex items-center gap-1.5">
-                      {claimStatusDot(c.status)}
+                      {claimStatusDot(effectiveStatus)}
                       <span
                         className={`font-mono text-xs font-bold ${
-                          isSimDirect || isImpacted
+                          isSimDirect || isImpacted || isDefeated
                             ? "text-rose-700 dark:text-rose-300 line-through"
-                            : "text-zinc-900 dark:text-zinc-100"
+                            : isContested
+                              ? "text-amber-800 dark:text-amber-300"
+                              : "text-zinc-900 dark:text-zinc-100"
                         }`}
                       >
                         {c.label}
@@ -1261,7 +1520,7 @@ export default function EvidenceGraph() {
                       </span>
                     </div>
                     <div className="flex items-center gap-1">
-                      {promo && (
+                      {promo && !isDefeated && !isImpacted && (
                         <span
                           title={`Promoted to Eigenius (${promo.branch} @ ${promo.layerId.slice(0, 12)})${promo.verdict ? ` · ${promo.verdict}` : ""}`}
                           className={`px-1.5 py-0.2 rounded-full text-[9px] font-semibold border ${verdictBadgeStyle(promo.verdict)}`}
@@ -1271,17 +1530,32 @@ export default function EvidenceGraph() {
                             : "Eigenius"}
                         </span>
                       )}
+                      {isReinstated && (
+                        <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded-full bg-emerald-600 text-white">
+                          ↑ reinstated
+                        </span>
+                      )}
                       {isSimDirect && (
                         <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded-full bg-amber-500 text-white">
                           what-if
                         </span>
                       )}
-                      {!isSimDirect && isImpacted && (
+                      {!isSimDirect && !isReinstated && isDefeated && (
+                        <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded-full bg-rose-600 text-white">
+                          defeated
+                        </span>
+                      )}
+                      {!isSimDirect && !isReinstated && !isDefeated && isImpacted && (
                         <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded-full bg-rose-600 text-white">
                           breaks
                         </span>
                       )}
-                      {!isSimDirect && !isImpacted && degraded && (
+                      {!isSimDirect && !isReinstated && !isDefeated && !isImpacted && isContested && (
+                        <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded-full bg-amber-500 text-white">
+                          {isNewlyContested ? "what-if contested" : "contested"}
+                        </span>
+                      )}
+                      {!isSimDirect && !isImpacted && !isDefeated && !isReinstated && degraded && (
                         <span
                           title={`Survives via ${degraded.surviving}/${degraded.total} disjunctive support paths`}
                           className="text-[9px] font-mono font-bold px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-200 border border-amber-300 dark:border-amber-800"
@@ -1325,14 +1599,29 @@ export default function EvidenceGraph() {
                           }`
                         : ""}
                     </span>
-                    {c.meta.sourceIds && c.meta.sourceIds.length > 0 && (
-                      <span className="text-violet-500 dark:text-violet-400 truncate max-w-[110px]">
-                        {c.meta.sourceIds[0]}
-                        {c.meta.sourceIds.length > 1
-                          ? ` +${c.meta.sourceIds.length - 1}`
-                          : ""}
-                      </span>
-                    )}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {(() => {
+                        const atkCnt = incomingAttackCountsByClaim.get(c.id);
+                        if (!atkCnt) return null;
+                        return (
+                          <span
+                            title={`${atkCnt.undercuts} undercut(s), ${atkCnt.rebuts} rebuttal(s) targeting ${c.label}`}
+                            className="inline-flex items-center gap-1 text-[9px] font-mono text-rose-600/80 dark:text-rose-400/80"
+                          >
+                            {atkCnt.undercuts > 0 && <span>⚡{atkCnt.undercuts}</span>}
+                            {atkCnt.rebuts > 0 && <span>⚔{atkCnt.rebuts}</span>}
+                          </span>
+                        );
+                      })()}
+                      {c.meta.sourceIds && c.meta.sourceIds.length > 0 && (
+                        <span className="text-violet-500 dark:text-violet-400 truncate max-w-[100px]">
+                          {c.meta.sourceIds[0]}
+                          {c.meta.sourceIds.length > 1
+                            ? ` +${c.meta.sourceIds.length - 1}`
+                            : ""}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </button>
               );
@@ -1486,6 +1775,145 @@ export default function EvidenceGraph() {
 
             return null;
           })}
+
+          {/* Foreground Clickable Labels for Dialectical Attack Edges (above cards, staggered so they never overlap) */}
+          {(() => {
+            const attackEdges = edges.filter(
+              e => e.kind === "rebuts" || e.kind === "undercuts"
+            );
+            const targetTotals = new Map<string, number>();
+            for (const e of attackEdges) {
+              targetTotals.set(e.to, (targetTotals.get(e.to) || 0) + 1);
+            }
+            const targetSeen = new Map<string, number>();
+
+            const cubicPoint = (
+              t: number,
+              x0: number,
+              y0: number,
+              cx1: number,
+              cy1: number,
+              cx2: number,
+              cy2: number,
+              x3: number,
+              y3: number
+            ) => {
+              const mt = 1 - t;
+              const x =
+                mt * mt * mt * x0 +
+                3 * mt * mt * t * cx1 +
+                3 * mt * t * t * cx2 +
+                t * t * t * x3;
+              const y =
+                mt * mt * mt * y0 +
+                3 * mt * mt * t * cy1 +
+                3 * mt * t * t * cy2 +
+                t * t * t * y3;
+              return { x, y };
+            };
+
+            return attackEdges.map(edge => {
+              const from = nodeByKey.get(edge.from);
+              const to = nodeByKey.get(edge.to);
+              if (!from || !to || edge.attackId === undefined) return null;
+
+              const idxInTarget = targetSeen.get(edge.to) || 0;
+              targetSeen.set(edge.to, idxInTarget + 1);
+              const totalInTarget = targetTotals.get(edge.to) || 1;
+              const t =
+                totalInTarget === 1
+                  ? 0.5
+                  : 0.34 + (idxInTarget / Math.max(1, totalInTarget - 1)) * 0.34;
+
+              const attackActive =
+                whatIfSim.simulatedAttackActive.get(edge.attackId) ?? false;
+              const isAttackHovered = hoveredAttackId === edge.attackId;
+              const isFocusActive = focusKey !== null || hoveredAttackId !== null;
+              const isHighlighted =
+                isAttackHovered ||
+                (focusKey !== null && activeEdges.has(edge.id));
+              const isDimmed = isFocusActive && !isHighlighted;
+
+              // Keep the graph calm at rest: only render floating attack pills when
+              // focused/hovered, in Focus Attacks mode, or in What-If Mode.
+              if (!focusAttacksOnly && !whatIfMode && !isHighlighted) {
+                return null;
+              }
+
+              let pt: { x: number; y: number };
+              if (from.col === to.col) {
+                const x1 = from.x + from.width;
+                const y1 = from.y + from.height / 2;
+                const x2 = to.x + to.width;
+                const y2 = to.y + to.height / 2;
+                const arcOut = Math.min(96, 52 + Math.abs(y2 - y1) * 0.16);
+                pt = cubicPoint(t, x1, y1, x1 + arcOut, y1, x2 + arcOut, y2, x2, y2);
+              } else if (from.col > to.col) {
+                const x1 = from.x;
+                const y1 = from.y + from.height / 2;
+                const x2 = to.x + to.width;
+                const y2 = to.y + to.height / 2;
+                const dx = Math.max(52, (x1 - x2) * 0.48);
+                const lift = y1 === y2 ? -64 : (edge.kind === "rebuts" ? -34 : 0);
+                pt = cubicPoint(t, x1, y1, x1 - dx, y1 + lift, x2 + dx, y2 + lift, x2, y2);
+              } else {
+                const x1 = from.x + from.width;
+                const y1 = from.y + from.height / 2;
+                const x2 = to.x;
+                const y2 = to.y + to.height / 2;
+                const dx = Math.max(44, (x2 - x1) * 0.48);
+                pt = cubicPoint(t, x1, y1, x1 + dx, y1, x2 - dx, y2, x2, y2);
+              }
+
+              const attackerId = Number(edge.from.replace("cl:", ""));
+              const targetId = Number(edge.to.replace("cl:", ""));
+              const fromLabel = from.claim?.label ?? `C${attackerId + 1}`;
+              const toLabel = to.claim?.label ?? `C${targetId + 1}`;
+
+              return (
+                <button
+                  key={`lbl-${edge.id}`}
+                  data-graph-node
+                  type="button"
+                  onMouseEnter={() => setHoveredAttackId(edge.attackId!)}
+                  onMouseLeave={() => setHoveredAttackId(null)}
+                  onClick={e => {
+                    e.stopPropagation();
+                    if (whatIfMode) {
+                      toggleWhatIfAttack(edge.attackId!);
+                    } else if (Number.isFinite(targetId)) {
+                      focusClaim(targetId, false);
+                    }
+                  }}
+                  title={
+                    `${edge.attackLabel ?? `A${edge.attackId + 1}`}: ${fromLabel} ${edge.kind} ${toLabel}` +
+                    (edge.attackReasoning ? ` — ${edge.attackReasoning}` : "") +
+                    (whatIfMode
+                      ? " (Click to toggle attack in What-If)"
+                      : " (Click to inspect target claim)")
+                  }
+                  style={{
+                    left: pt.x,
+                    top: pt.y,
+                    transform: "translate(-50%, -50%)",
+                  }}
+                  className={`absolute z-20 px-1.5 py-0.5 rounded-full font-mono text-[9px] font-bold border shadow-sm whitespace-nowrap transition-all ${
+                    !attackActive
+                      ? "bg-zinc-100/95 text-zinc-500 border-zinc-300 line-through hover:text-zinc-800 dark:bg-zinc-900/95 dark:text-zinc-400 dark:border-zinc-700"
+                      : edge.kind === "undercuts"
+                        ? "bg-rose-50/95 text-rose-700 border-rose-400 hover:bg-rose-100 dark:bg-rose-950/95 dark:text-rose-200 dark:border-rose-600"
+                        : "bg-amber-50/95 text-amber-900 border-amber-500 hover:bg-amber-100 dark:bg-amber-950/95 dark:text-amber-200 dark:border-amber-600"
+                  } ${isHighlighted ? "scale-110 shadow-md z-30" : ""} ${
+                    isDimmed ? "opacity-15" : "opacity-100"
+                  }`}
+                >
+                  {edge.kind === "undercuts" ? "⚡" : "⚔"} {fromLabel}→{toLabel}{" "}
+                  {edge.kind}
+                  {!attackActive ? " (off)" : ""}
+                </button>
+              );
+            });
+          })()}
         </div>
       </div>
     </div>

@@ -1,4 +1,6 @@
 import type {
+  AttackKind,
+  AttackRecord,
   ClaimKind,
   ClaimRecord,
   ClaimStatus,
@@ -11,6 +13,8 @@ import type {
 } from "../../core/src/ledger.ts";
 
 export type {
+  AttackKind,
+  AttackRecord,
   ClaimKind,
   ClaimRecord,
   ClaimStatus,
@@ -79,6 +83,20 @@ export interface HydratedClaim extends ClaimRecord {
   /** Flattened unique union of all claim IDs across `premiseGroups`. */
   premises: number[];
   meta: ClaimMeta;
+}
+
+export interface AttackMeta {
+  attackId: number;
+  reasoning?: string;
+  createdAt: string;
+}
+
+export interface HydratedAttack extends AttackRecord {
+  label: string;
+  attackerLabel: string;
+  targetLabel: string;
+  active: boolean;
+  meta: AttackMeta;
 }
 
 export type RepairMode = "assisted" | "strict";
@@ -293,6 +311,7 @@ export interface WorkspaceSnapshot {
   summary: LedgerSummary;
   evidence: HydratedEvidence[];
   claims: HydratedClaim[];
+  attacks: HydratedAttack[];
   messages: ChatMessageRecord[];
   scripts: ScriptRecord[];
   scriptRuns: ScriptRunRecord[];

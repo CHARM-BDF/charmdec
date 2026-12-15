@@ -315,6 +315,57 @@ export function createApp(deps: AppDeps): express.Express {
     res.json(store.getWorkspaceSnapshot(ws.id));
   });
 
+  app.post("/api/workspaces/:id/attacks", (req, res) => {
+    const ws = store.getWorkspace(req.params.id);
+    if (!ws) {
+      res.status(404).json({ error: "Workspace not found" });
+      return;
+    }
+    const { attackerId, targetClaimId, targetGroupIdx, kind, reasoning } =
+      req.body as {
+        attackerId: number;
+        targetClaimId: number;
+        targetGroupIdx?: number | null;
+        kind: "rebuts" | "undercuts";
+        reasoning?: string;
+      };
+    if (
+      !Number.isInteger(attackerId) ||
+      !Number.isInteger(targetClaimId) ||
+      attackerId === targetClaimId ||
+      (kind !== "rebuts" && kind !== "undercuts")
+    ) {
+      res.status(400).json({
+        error: "attackerId, targetClaimId (distinct integers), and kind ('rebuts'|'undercuts') are required",
+      });
+      return;
+    }
+    const saved = store.assertAttack(ws.id, {
+      attackerId,
+      targetClaimId,
+      targetGroupIdx:
+        typeof targetGroupIdx === "number" && Number.isInteger(targetGroupIdx)
+          ? targetGroupIdx
+          : null,
+      kind,
+      reasoning: typeof reasoning === "string" ? reasoning.trim() || undefined : undefined,
+    });
+    bus.emitChange(ws.id, `attack_asserted:A${saved.attackId + 1}`);
+    res.json(store.getWorkspaceSnapshot(ws.id));
+  });
+
+  app.post("/api/workspaces/:id/attacks/:attackId/retract", (req, res) => {
+    const ws = store.getWorkspace(req.params.id);
+    if (!ws) {
+      res.status(404).json({ error: "Workspace not found" });
+      return;
+    }
+    const attackId = Number.parseInt(req.params.attackId, 10);
+    store.retractAttack(ws.id, attackId);
+    bus.emitChange(ws.id, `attack_retracted:A${attackId + 1}`);
+    res.json(store.getWorkspaceSnapshot(ws.id));
+  });
+
   // -------------------------------------------------------------------------
   // Canvas Views & Two-Way User Annotations
   // -------------------------------------------------------------------------

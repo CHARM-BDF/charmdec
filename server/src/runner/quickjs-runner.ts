@@ -250,6 +250,15 @@ export async function executeEpistemicScript(
         `Fail-closed: tool "${toolName}" is unclassified and cannot be called via ctx.observe`
       );
     }
+    const settings = store.loadSettings();
+    const sepIdx = toolName.indexOf("__");
+    const serverName = sepIdx === -1 ? "" : toolName.slice(0, sepIdx);
+    if (
+      settings.blockedTools.includes(toolName) ||
+      (serverName && settings.blockedServers.includes(serverName))
+    ) {
+      throw new Error(`Tool "${toolName}" is blocked in settings.`);
+    }
 
     const res = await toolExecutor.callTool(toolName, args);
     const status: EvidenceStatus = res.isError

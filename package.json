@@ -13,7 +13,7 @@
     "build": "npm run build:web",
     "mcp": "cd server && npm run mcp",
     "build:web": "cd web && npm run build",
-    "test:core": "tsx --test core/test/ledger.test.ts",
+    "test:core": "tsx --test core/test/*.test.ts",
     "test:mbt": "tsx --test specs/mbt.test.ts",
     "test:server": "cd server && npm test",
     "typecheck:server": "cd server && npm run typecheck",

@@ -14,6 +14,9 @@ import {
   AlertTriangle,
   XCircle,
   ShieldAlert,
+  ShieldOff,
+  Swords,
+  Plus,
   History,
   Hash,
   Layers,
@@ -55,6 +58,7 @@ import AnnotationBar from "./workbench/AnnotationBar.tsx";
 import WhatIfImpactList from "./WhatIfImpactList.tsx";
 import { simulateRetractions } from "../lib/whatif.ts";
 import type {
+  AttackKind,
   ClaimStatus,
   EigeniusPromotionRecord,
   HydratedClaim,
@@ -248,6 +252,10 @@ function ClaimIcon({ status }: { status: ClaimStatus }) {
       return <CheckCircle2 size={14} className="text-emerald-500" />;
     case "inferred":
       return <Sparkles size={14} className="text-sky-500" />;
+    case "contested":
+      return <Swords size={14} className="text-amber-600 dark:text-amber-400" />;
+    case "defeated":
+      return <ShieldOff size={14} className="text-rose-600" />;
     case "unverified":
       return <AlertTriangle size={14} className="text-amber-500" />;
     case "premise_failed":
@@ -278,10 +286,15 @@ export default function InspectorDrawer() {
   const inspectEigeniusLayer = useWorkspaceStore(s => s.inspectEigeniusLayer);
   const retractClaim = useWorkspaceStore(s => s.retractClaim);
   const retractEvidence = useWorkspaceStore(s => s.retractEvidence);
+  const assertAttack = useWorkspaceStore(s => s.assertAttack);
+  const retractAttack = useWorkspaceStore(s => s.retractAttack);
   const whatIfEvidenceIds = useWorkspaceStore(s => s.whatIfEvidenceIds);
   const whatIfClaimIds = useWorkspaceStore(s => s.whatIfClaimIds);
+  const whatIfAttackIds = useWorkspaceStore(s => s.whatIfAttackIds);
+  const whatIfUndercuts = useWorkspaceStore(s => s.whatIfUndercuts);
   const toggleWhatIfEvidence = useWorkspaceStore(s => s.toggleWhatIfEvidence);
   const toggleWhatIfClaim = useWorkspaceStore(s => s.toggleWhatIfClaim);
+  const toggleWhatIfAttack = useWorkspaceStore(s => s.toggleWhatIfAttack);
   const clearWhatIf = useWorkspaceStore(s => s.clearWhatIf);
   const setWorkbenchTab = useWorkspaceStore(s => s.setWorkbenchTab);
 
@@ -289,6 +302,13 @@ export default function InspectorDrawer() {
   const [showProofAst, setShowProofAst] = useState(false);
   const [confirmRetractKey, setConfirmRetractKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [showAttackForm, setShowAttackForm] = useState(false);
+  const [attackDirection, setAttackDirection] = useState<"outgoing" | "incoming">("incoming");
+  const [attackKind, setAttackKind] = useState<AttackKind>("undercuts");
+  const [attackPeerClaimId, setAttackPeerClaimId] = useState<string>("");
+  const [attackGroupIdx, setAttackGroupIdx] = useState<string>("all");
+  const [attackReasoning, setAttackReasoning] = useState("");
+  const [submittingAttack, setSubmittingAttack] = useState(false);
   const markRef = useRef<HTMLElement>(null);
 
   const copyText = (key: string, value: string) => {
@@ -311,6 +331,10 @@ export default function InspectorDrawer() {
     setShowArgs(false);
     setShowProofAst(false);
     setConfirmRetractKey(null);
+    setShowAttackForm(false);
+    setAttackPeerClaimId("");
+    setAttackGroupIdx("all");
+    setAttackReasoning("");
     if (markRef.current) {
       markRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
     }
@@ -321,12 +345,17 @@ export default function InspectorDrawer() {
   const claimsById = new Map(snapshot.claims.map(c => [c.id, c]));
   const evById = new Map(snapshot.evidence.map(e => [e.id, e]));
   const activeWhatIfSim =
-    whatIfEvidenceIds.length > 0 || whatIfClaimIds.length > 0
+    whatIfEvidenceIds.length > 0 ||
+    whatIfClaimIds.length > 0 ||
+    whatIfAttackIds.length > 0 ||
+    whatIfUndercuts.length > 0
       ? simulateRetractions(
           snapshot.ledger,
           snapshot.promotions,
           whatIfEvidenceIds,
-          whatIfClaimIds
+          whatIfClaimIds,
+          whatIfAttackIds,
+          whatIfUndercuts
         )
       : null;
 
@@ -1060,11 +1089,366 @@ export default function InspectorDrawer() {
             </div>
           )}
 
+          {/* Dialectical Attacks (Rebuttals & Undercutters) */}
+          {(() => {
+            const incomingAttacks = (snapshot.attacks || []).filter(
+              a => !a.retracted && a.targetClaimId === claim.id
+            );
+            const outgoingAttacks = (snapshot.attacks || []).filter(
+              a => !a.retracted && a.attackerId === claim.id
+            );
+            const peerCandidates = snapshot.claims.filter(
+              c =>
+                c.id !== claim.id &&
+                c.status !== "superseded" &&
+                c.status !== "retracted"
+            );
+            const targetClaimForForm =
+              attackDirection === "incoming"
+                ? claim
+                : attackPeerClaimId !== ""
+                  ? claimsById.get(Number(attackPeerClaimId))
+                  : undefined;
+
+            const handleCreateAttack = async (e: React.FormEvent) => {
+              e.preventDefault();
+              if (attackPeerClaimId === "" || submittingAttack) return;
+              const peerId = Number(attackPeerClaimId);
+              if (!Number.isFinite(peerId)) return;
+              const attackerClaimId =
+                attackDirection === "outgoing" ? claim.id : peerId;
+              const targetClaimId =
+                attackDirection === "outgoing" ? peerId : claim.id;
+              const targetGroupIdxVal =
+                attackKind === "undercuts" && attackGroupIdx !== "all"
+                  ? Number(attackGroupIdx)
+                  : null;
+              setSubmittingAttack(true);
+              try {
+                await assertAttack({
+                  attackerClaimId,
+                  targetClaimId,
+                  kind: attackKind,
+                  targetGroupIdx: targetGroupIdxVal,
+                  reasoning: attackReasoning.trim() || undefined,
+                });
+                setShowAttackForm(false);
+                setAttackPeerClaimId("");
+                setAttackGroupIdx("all");
+                setAttackReasoning("");
+              } finally {
+                setSubmittingAttack(false);
+              }
+            };
+
+            return (
+              <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                    <Swords size={11} className="text-rose-500" />
+                    Dialectical Attacks (
+                    {incomingAttacks.length + outgoingAttacks.length})
+                  </span>
+                  {claim.status !== "retracted" &&
+                    claim.status !== "superseded" &&
+                    peerCandidates.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAttackForm(v => !v)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium border border-rose-200 dark:border-rose-800/80 bg-rose-50/70 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50"
+                      >
+                        <Plus size={10} />
+                        {showAttackForm ? "Cancel" : "Add attack"}
+                      </button>
+                    )}
+                </div>
+
+                {incomingAttacks.length === 0 &&
+                  outgoingAttacks.length === 0 &&
+                  !showAttackForm && (
+                    <div className="text-[11px] text-zinc-400 italic">
+                      No rebuttals or undercutters linked to {claim.label}.
+                    </div>
+                  )}
+
+                {incomingAttacks.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] text-zinc-400 font-medium">
+                      Attacked by:
+                    </div>
+                    {incomingAttacks.map(atk => {
+                      const attacker = claimsById.get(atk.attackerId);
+                      const simActive = activeWhatIfSim
+                        ? activeWhatIfSim.simulatedAttackActive.get(atk.id) ?? false
+                        : atk.active;
+                      const isSimOff = whatIfAttackIds.includes(atk.id);
+                      return (
+                        <div
+                          key={atk.id}
+                          className={`rounded-lg border p-2 space-y-1 ${
+                            simActive
+                              ? "border-rose-200 dark:border-rose-900/70 bg-rose-50/40 dark:bg-rose-950/20"
+                              : "border-zinc-200 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-900/40 opacity-75"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-mono text-[10px] font-bold text-zinc-500">
+                                {atk.label}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => focusClaim(atk.attackerId, false)}
+                                className={`px-1.5 py-0.2 rounded font-mono text-[10px] font-semibold hover:brightness-95 ${
+                                  attacker
+                                    ? STATUS_BADGE[attacker.status]
+                                    : "bg-zinc-100 text-zinc-700"
+                                }`}
+                              >
+                                {attacker?.label ?? `C${atk.attackerId + 1}`}
+                              </button>
+                              <span
+                                className={`text-[10px] font-mono font-semibold ${
+                                  atk.kind === "undercuts"
+                                    ? "text-rose-700 dark:text-rose-300"
+                                    : "text-amber-700 dark:text-amber-300"
+                                }`}
+                              >
+                                {atk.kind}
+                                {atk.targetGroupIdx.tag === "present"
+                                  ? ` [path ${atk.targetGroupIdx.id + 1}]`
+                                  : ""}
+                              </span>
+                              {!simActive && (
+                                <span className="text-[9px] uppercase font-mono px-1 rounded bg-zinc-200 dark:bg-zinc-800 text-zinc-500">
+                                  inactive
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => toggleWhatIfAttack(atk.id)}
+                                title={
+                                  isSimOff
+                                    ? "Restore attack in What-If"
+                                    : "Simulate retracting this attack (test reinstatement)"
+                                }
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-medium border ${
+                                  isSimOff
+                                    ? "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800"
+                                    : "bg-white dark:bg-zinc-900 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-50"
+                                }`}
+                              >
+                                {isSimOff ? "What-if: off" : "What-if off"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void retractAttack(atk.id)}
+                                title="Permanently retract this attack"
+                                className="p-0.5 rounded text-zinc-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50"
+                              >
+                                <Ban size={11} />
+                              </button>
+                            </div>
+                          </div>
+                          {atk.meta.reasoning && (
+                            <div className="text-[11px] text-zinc-600 dark:text-zinc-300 leading-snug">
+                              {atk.meta.reasoning}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {outgoingAttacks.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] text-zinc-400 font-medium">
+                      Attacks:
+                    </div>
+                    {outgoingAttacks.map(atk => {
+                      const tgt = claimsById.get(atk.targetClaimId);
+                      const simActive = activeWhatIfSim
+                        ? activeWhatIfSim.simulatedAttackActive.get(atk.id) ?? false
+                        : atk.active;
+                      const isSimOff = whatIfAttackIds.includes(atk.id);
+                      return (
+                        <div
+                          key={atk.id}
+                          className={`rounded-lg border p-2 space-y-1 ${
+                            simActive
+                              ? "border-amber-200 dark:border-amber-900/70 bg-amber-50/35 dark:bg-amber-950/20"
+                              : "border-zinc-200 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-900/40 opacity-75"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-mono text-[10px] font-bold text-zinc-500">
+                                {atk.label}
+                              </span>
+                              <span
+                                className={`text-[10px] font-mono font-semibold ${
+                                  atk.kind === "undercuts"
+                                    ? "text-rose-700 dark:text-rose-300"
+                                    : "text-amber-700 dark:text-amber-300"
+                                }`}
+                              >
+                                {atk.kind} →
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => focusClaim(atk.targetClaimId, false)}
+                                className={`px-1.5 py-0.2 rounded font-mono text-[10px] font-semibold hover:brightness-95 ${
+                                  tgt
+                                    ? STATUS_BADGE[tgt.status]
+                                    : "bg-zinc-100 text-zinc-700"
+                                }`}
+                              >
+                                {tgt?.label ?? `C${atk.targetClaimId + 1}`}
+                              </button>
+                              {!simActive && (
+                                <span className="text-[9px] uppercase font-mono px-1 rounded bg-zinc-200 dark:bg-zinc-800 text-zinc-500">
+                                  inactive
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => toggleWhatIfAttack(atk.id)}
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-medium border ${
+                                  isSimOff
+                                    ? "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800"
+                                    : "bg-white dark:bg-zinc-900 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-50"
+                                }`}
+                              >
+                                {isSimOff ? "What-if: off" : "What-if off"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void retractAttack(atk.id)}
+                                title="Permanently retract this attack"
+                                className="p-0.5 rounded text-zinc-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50"
+                              >
+                                <Ban size={11} />
+                              </button>
+                            </div>
+                          </div>
+                          {atk.meta.reasoning && (
+                            <div className="text-[11px] text-zinc-600 dark:text-zinc-300 leading-snug">
+                              {atk.meta.reasoning}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {showAttackForm && (
+                  <form
+                    onSubmit={handleCreateAttack}
+                    className="rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50/30 dark:bg-rose-950/20 p-2.5 space-y-2 text-[11px]"
+                  >
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <select
+                        value={attackDirection}
+                        onChange={e =>
+                          setAttackDirection(
+                            e.target.value as "outgoing" | "incoming"
+                          )
+                        }
+                        className="rounded border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-1.5 py-1 text-[11px]"
+                      >
+                        <option value="incoming">← Attacked by</option>
+                        <option value="outgoing">{claim.label} attacks →</option>
+                      </select>
+                      <select
+                        value={attackKind}
+                        onChange={e =>
+                          setAttackKind(e.target.value as AttackKind)
+                        }
+                        className="rounded border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-1.5 py-1 text-[11px]"
+                      >
+                        <option value="undercuts">⚡ undercuts (inference)</option>
+                        <option value="rebuts">⚔ rebuts (conclusion)</option>
+                      </select>
+                    </div>
+
+                    <select
+                      value={attackPeerClaimId}
+                      onChange={e => {
+                        setAttackPeerClaimId(e.target.value);
+                        setAttackGroupIdx("all");
+                      }}
+                      required
+                      className="w-full rounded border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-1.5 py-1 text-[11px]"
+                    >
+                      <option value="">
+                        {attackDirection === "incoming"
+                          ? "Select attacking claim..."
+                          : "Select target claim..."}
+                      </option>
+                      {peerCandidates.map(pc => (
+                        <option key={pc.id} value={String(pc.id)}>
+                          {pc.label}: {pc.meta.statement.slice(0, 72)}
+                        </option>
+                      ))}
+                    </select>
+
+                    {attackKind === "undercuts" &&
+                      targetClaimForForm &&
+                      targetClaimForForm.premiseGroups.length > 1 && (
+                        <select
+                          value={attackGroupIdx}
+                          onChange={e => setAttackGroupIdx(e.target.value)}
+                          className="w-full rounded border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-1.5 py-1 text-[11px]"
+                        >
+                          <option value="all">
+                            Target entire claim (all paths)
+                          </option>
+                          {targetClaimForForm.premiseGroups.map((grp, idx) => (
+                            <option key={idx} value={String(idx)}>
+                              Path {idx + 1}:{" "}
+                              {grp.map(p => `C${p + 1}`).join(" ∧ ")}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+
+                    <input
+                      type="text"
+                      value={attackReasoning}
+                      onChange={e => setAttackReasoning(e.target.value)}
+                      placeholder="Why does this attack hold? (optional rationale)"
+                      className="w-full rounded border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2 py-1 text-[11px]"
+                    />
+
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={!attackPeerClaimId || submittingAttack}
+                        className="px-2.5 py-1 rounded-md bg-rose-600 text-white text-[11px] font-semibold hover:bg-rose-700 disabled:opacity-50"
+                      >
+                        {submittingAttack ? "Asserting..." : "Assert attack"}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Actions: Safe What-If Simulation & Confirmed Retract */}
           {claim.status !== "retracted" && claim.status !== "superseded" && (() => {
             const isSimulating = whatIfClaimIds.includes(claim.id);
             const isCascadedBroken = Boolean(
               !isSimulating && activeWhatIfSim?.brokenClaimIds.has(claim.id)
+            );
+            const isReinstated = Boolean(
+              activeWhatIfSim?.reinstatedClaimIds.has(claim.id)
             );
             const key = `claim:${claim.id}`;
             const confirming = confirmRetractKey === key;
@@ -1074,6 +1458,24 @@ export default function InspectorDrawer() {
             });
             return (
               <div className="space-y-2">
+                {isReinstated && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50/80 dark:bg-emerald-950/40 px-2.5 py-1.5 text-[11px] text-emerald-900 dark:text-emerald-200">
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <FlaskConical size={12} className="shrink-0" />
+                      <span className="truncate font-medium">
+                        ↑ Reinstated in active What-If simulation
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={clearWhatIf}
+                      className="px-2 py-0.5 rounded border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-zinc-900 text-[10px] font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-900/60 shrink-0"
+                    >
+                      Stop simulation
+                    </button>
+                  </div>
+                )}
+
                 {isCascadedBroken && (
                   <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/40 px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200">
                     <span className="inline-flex items-center gap-1.5 min-w-0">

@@ -336,3 +336,232 @@ test("Strict Audit mode blocks in-loop supersession repair (maxRepairRounds = 0)
     store.close();
   }
 });
+
+test("ChatOrchestrator refuses to execute tools blocked by blockedTools or blockedServers", async () => {
+  const store = new SqliteLedgerStore(":memory:");
+  try {
+    const ws = store.createWorkspace("Blocked Tools Chat");
+    const settings = store.loadSettings();
+    store.saveSettings({
+      ...settings,
+      blockedTools: ["variant__lookup"],
+      blockedServers: ["pubmed"],
+    });
+
+    const executed: string[] = [];
+    const baseExec = createMockExecutor();
+    const trackingExec: ToolExecutor = {
+      getToolMetadata: name => baseExec.getToolMetadata(name),
+      callTool: async (name, args) => {
+        executed.push(name);
+        return baseExec.callTool(name, args);
+      },
+    };
+
+    const orch = new ChatOrchestrator(store, trackingExec);
+    const provider = createScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          toolCall: { id: "b1", name: "variant__lookup", arguments: {} },
+        },
+        {
+          type: "tool_call",
+          toolCall: { id: "b2", name: "pubmed__search", arguments: {} },
+        },
+        { type: "done" },
+      ],
+      [{ type: "delta", content: "Blocked." }, { type: "done" }],
+    ]);
+
+    const events: SSEEvent[] = [];
+    for await (const ev of orch.runTurn({
+      workspaceId: ws.id,
+      userMessage: "Call blocked tools",
+      provider,
+      mcpTools: [],
+    })) {
+      events.push(ev);
+    }
+
+    assert.equal(executed.length, 0);
+    const toolResults = events.filter(e => e.event === "tool_result");
+    assert.equal(toolResults.length, 2);
+    for (const tr of toolResults) {
+      assert.equal(tr.data.isError, true);
+    }
+    assert.equal(store.getLedger(ws.id).evidence.length, 0);
+  } finally {
+    store.close();
+  }
+});
+
+test("ChatOrchestrator rejects stale supersession of an already-superseded claim", async () => {
+  const store = new SqliteLedgerStore(":memory:");
+  try {
+    const ws = store.createWorkspace("Stale Supersede Chat", { repairMode: "assisted" });
+    store.recordEvidence(ws.id, {
+      toolClass: "observation",
+      status: "valid",
+      derivedFrom: [],
+      toolName: "variant__lookup",
+      args: {},
+      contentText: '{"protein":"p.Leu44Pro"}',
+    });
+    store.assertClaim(ws.id, {
+      claimedKind: "observed",
+      evidenceId: { tag: "present", id: 0 },
+      anchorVerified: false,
+      hasLocator: false,
+      premises: [],
+      statement: "C1 bad anchor",
+    });
+    store.supersedeClaim(ws.id, {
+      oldClaimId: 0,
+      claimedKind: "observed",
+      evidenceId: { tag: "present", id: 0 },
+      anchorVerified: true,
+      hasLocator: false,
+      premises: [],
+      statement: "C2 replaces C1",
+    });
+
+    const orch = new ChatOrchestrator(store, createMockExecutor());
+    const provider = createScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          toolCall: {
+            id: "s1",
+            name: "submit_claims",
+            arguments: {
+              claims: [
+                {
+                  kind: "observed",
+                  supersedes: "C1",
+                  statement: "Stale re-supersede of C1",
+                  evidenceId: "E1",
+                  anchor: { type: "whole" },
+                },
+              ],
+            },
+          },
+        },
+        { type: "done" },
+      ],
+      [{ type: "delta", content: "Done." }, { type: "done" }],
+    ]);
+
+    const events: SSEEvent[] = [];
+    for await (const ev of orch.runTurn({
+      workspaceId: ws.id,
+      userMessage: "Retry C1",
+      provider,
+      mcpTools: [],
+    })) {
+      events.push(ev);
+    }
+
+    assert.equal(store.getLedger(ws.id).claims.length, 2);
+    const errRes = events.find(
+      e => e.event === "tool_result" && e.data.toolCallId === "s1"
+    );
+    assert.equal(errRes?.data.isError, true);
+    assert.match(String(errRes?.data.result || ""), /already superseded by C2/i);
+  } finally {
+    store.close();
+  }
+});
+
+test("ChatOrchestrator executes assert_attack (rebuts & undercuts) against the verified ledger", async () => {
+  const store = new SqliteLedgerStore(":memory:");
+  try {
+    const ws = store.createWorkspace("Chat Attack Test");
+    store.recordEvidence(ws.id, {
+      toolClass: "observation",
+      status: "valid",
+      derivedFrom: [],
+      toolName: "trial__lookup",
+      args: {},
+      contentText: "Result A; Result B; Confounder C",
+    });
+    store.assertClaim(ws.id, {
+      claimedKind: "observed",
+      evidenceId: { tag: "present", id: 0 },
+      anchorVerified: true,
+      hasLocator: false,
+      premises: [],
+      statement: "Result A",
+    });
+    store.assertClaim(ws.id, {
+      claimedKind: "observed",
+      evidenceId: { tag: "present", id: 0 },
+      anchorVerified: true,
+      hasLocator: false,
+      premises: [],
+      statement: "Result B",
+    });
+    store.assertClaim(ws.id, {
+      claimedKind: "marked",
+      evidenceId: { tag: "absent" },
+      anchorVerified: false,
+      hasLocator: false,
+      premises: [1],
+      statement: "Generalization from B",
+    });
+
+    const orch = new ChatOrchestrator(store, createMockExecutor());
+    const provider = createScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          toolCall: {
+            id: "a1",
+            name: "assert_attack",
+            arguments: {
+              attackerId: "C3",
+              targetClaimId: "C1",
+              kind: "rebuts",
+              reasoning: "Generalization from B rebuts A",
+            },
+          },
+        },
+        { type: "done" },
+      ],
+      [
+        {
+          type: "tool_call",
+          toolCall: {
+            id: "a2",
+            name: "assert_attack",
+            arguments: {
+              attackerId: "C2",
+              targetClaimId: "C3",
+              targetGroupIdx: 0,
+              kind: "undercuts",
+              reasoning: "Confounder breaks inference to C3",
+            },
+          },
+        },
+        { type: "done" },
+      ],
+      [{ type: "delta", content: "Attack registered." }, { type: "done" }],
+    ]);
+
+    for await (const _ev of orch.runTurn({
+      workspaceId: ws.id,
+      userMessage: "Evaluate controversy",
+      provider,
+      mcpTools: [],
+    })) {
+      // consume stream
+    }
+
+    const ledger = store.getLedger(ws.id);
+    assert.equal(ledger.attacks.length, 2);
+    assert.equal(ledger.claims[2].status, "defeated");
+    assert.equal(ledger.claims[0].status, "certified"); // reinstated!
+  } finally {
+    store.close();
+  }
+});

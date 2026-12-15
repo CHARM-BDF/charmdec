@@ -33,7 +33,7 @@ import type {
   RepairMode,
 } from "../types.js";
 
-function parseIndex(raw: unknown, prefix: "E" | "C"): number | null {
+function parseIndex(raw: unknown, prefix: "E" | "C" | "A"): number | null {
   if (typeof raw === "number" && Number.isInteger(raw) && raw >= 0) return raw;
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim().replace(/^\[|\]$/g, "");
@@ -347,15 +347,49 @@ export const CHARMDEC_MCP_TOOL_LIST = [
     },
   },
   {
+    name: "charmdec_assert_attack",
+    description:
+      "Assert a defeasible attack edge (`rebuts` a claim -> contested, or `undercuts` a claim / specific premiseGroup -> defeated with automatic grounded-extension reinstatement). Broadcasts live to the UI.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspaceId: { type: "string" },
+        attackerId: {
+          type: "string",
+          description: "Claim launching the attack (e.g. 'C2')",
+        },
+        targetClaimId: {
+          type: "string",
+          description: "Claim being attacked (e.g. 'C1')",
+        },
+        kind: {
+          type: "string",
+          enum: ["rebuts", "undercuts"],
+          description: "'rebuts' contests the target claim; 'undercuts' defeats its inference (or a specific premiseGroup).",
+        },
+        targetGroupIdx: {
+          type: "number",
+          description: "Optional 0-based premiseGroup index on targetClaimId (for targeted undercuts; omit to target the whole claim).",
+        },
+        reasoning: {
+          type: "string",
+          description: "Concise scientific/clinical explanation of the conflict or undercutting condition.",
+        },
+      },
+      required: ["workspaceId", "attackerId", "targetClaimId", "kind"],
+    },
+  },
+  {
     name: "charmdec_retract",
     description:
-      "Retract an evidence item (`E#`) or claim (`C#`), cascading Rule 5 across the verified ledger and updating the live UI.",
+      "Retract an evidence item (`E#`), claim (`C#`), or attack (`A#`), cascading Rule 5 and defeasible reinstatement across the verified ledger and updating the live UI.",
     inputSchema: {
       type: "object",
       properties: {
         workspaceId: { type: "string" },
         evidenceId: { type: "string" },
         claimId: { type: "string" },
+        attackId: { type: "string" },
       },
       required: ["workspaceId"],
     },
@@ -573,12 +607,25 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
           );
           const openAnnotations = snap.annotations.filter(a => a.status === "open");
 
+          const attacks = snap.attacks.map(a => ({
+            label: a.label,
+            id: a.id,
+            attacker: a.attackerLabel,
+            target: a.targetLabel,
+            targetGroupIdx: a.targetGroupIdx.tag === "present" ? a.targetGroupIdx.id : null,
+            kind: a.kind,
+            active: a.active,
+            retracted: a.retracted,
+            reasoning: a.meta.reasoning,
+          }));
+
           return ok({
             workspace: snap.workspace,
             summary: snap.summary,
             evidence,
             failedOrEmptyEvidence,
             claims,
+            attacks,
             views: snap.views.map(v => ({
               id: v.id,
               slug: v.slug,
@@ -614,6 +661,16 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
           const toolName = String(args.toolName || "");
           const toolArgs = (args.args as Record<string, unknown>) || {};
           const derivedFrom = normalizeIdList(args.derivedFrom, "E") || [];
+
+          const settings = store.loadSettings();
+          const sepIdx = toolName.indexOf("__");
+          const serverName = sepIdx === -1 ? "" : toolName.slice(0, sepIdx);
+          if (
+            settings.blockedTools.includes(toolName) ||
+            (serverName && settings.blockedServers.includes(serverName))
+          ) {
+            return fail(`Tool "${toolName}" is blocked in settings.`);
+          }
 
           const meta = mcp.getToolMetadata(toolName);
           const res = await mcp.callTool(toolName, toolArgs);
@@ -762,6 +819,52 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
             ? (args.claims as Array<Record<string, unknown>>)
             : [];
 
+          const ws = store.getWorkspace(wsId);
+          const hasSupersede = rawClaims.some(
+            item =>
+              item.supersedes !== undefined &&
+              item.supersedes !== null &&
+              String(item.supersedes).trim() !== ""
+          );
+          if (hasSupersede && ws && (ws.repairMode === "strict" || ws.maxRepairRounds <= 0)) {
+            return fail(
+              "Superseding claim repairs are forbidden in Strict Audit mode (maxRepairRounds = 0)."
+            );
+          }
+
+          if (hasSupersede) {
+            const currentLedger = store.getLedger(wsId);
+            const supersededInBatch = new Set<number>();
+            for (const item of rawClaims) {
+              if (
+                item.supersedes === undefined ||
+                item.supersedes === null ||
+                String(item.supersedes).trim() === ""
+              ) {
+                continue;
+              }
+              const oldIdx = parseIndex(item.supersedes, "C");
+              if (oldIdx === null || oldIdx < 0 || oldIdx >= currentLedger.claims.length) {
+                return fail(
+                  `Cannot supersede non-existent claim: ${String(item.supersedes)}`
+                );
+              }
+              const existing = currentLedger.claims[oldIdx];
+              if (existing.supersededBy.tag === "present") {
+                const replacementLabel = `C${existing.supersededBy.id + 1}`;
+                return fail(
+                  `Claim C${oldIdx + 1} was already superseded by ${replacementLabel}; supersede ${replacementLabel} instead.`
+                );
+              }
+              if (supersededInBatch.has(oldIdx)) {
+                return fail(
+                  `Claim C${oldIdx + 1} cannot be superseded more than once in the same batch.`
+                );
+              }
+              supersededInBatch.add(oldIdx);
+            }
+          }
+
           const localMap = new Map<string, number>();
           const submitted: Array<Record<string, unknown>> = [];
 
@@ -886,16 +989,57 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
           return ok({ view });
         }
 
+        case "charmdec_assert_attack": {
+          const wsId = resolveWorkspaceId();
+          if (!wsId) return fail("Workspace ID is required.");
+          const attackerId = parseIndex(args.attackerId, "C");
+          const targetClaimId = parseIndex(args.targetClaimId, "C");
+          const kind = args.kind as "rebuts" | "undercuts";
+          if (attackerId === null || targetClaimId === null || attackerId === targetClaimId) {
+            return fail("Provide distinct attackerId and targetClaimId (e.g. 'C2', 'C1').");
+          }
+          if (kind !== "rebuts" && kind !== "undercuts") {
+            return fail("kind must be 'rebuts' or 'undercuts'.");
+          }
+          const targetGroupIdx =
+            typeof args.targetGroupIdx === "number" && Number.isInteger(args.targetGroupIdx)
+              ? args.targetGroupIdx
+              : null;
+          const saved = store.assertAttack(wsId, {
+            attackerId,
+            targetClaimId,
+            targetGroupIdx,
+            kind,
+            reasoning: args.reasoning ? String(args.reasoning) : undefined,
+          });
+          bus.emitChange(wsId, `attack_asserted:A${saved.attackId + 1}`);
+          const targetRec = saved.ledger.claims[targetClaimId];
+          return ok({
+            attack: {
+              label: `A${saved.attackId + 1}`,
+              attackId: saved.attackId,
+              attacker: `C${attackerId + 1}`,
+              target: `C${targetClaimId + 1}`,
+              targetGroupIdx,
+              kind,
+            },
+            targetStatus: targetRec?.status,
+            summary: summarizeLedger(saved.ledger.claims),
+          });
+        }
+
         case "charmdec_retract": {
           const wsId = resolveWorkspaceId();
           if (!wsId) return fail("Workspace ID is required.");
           const evIdx = parseIndex(args.evidenceId, "E");
           const clIdx = parseIndex(args.claimId, "C");
-          if (evIdx === null && clIdx === null) {
-            return fail("Provide either evidenceId (e.g. 'E1') or claimId (e.g. 'C1').");
+          const atkIdx = parseIndex(args.attackId, "A");
+          if (evIdx === null && clIdx === null && atkIdx === null) {
+            return fail("Provide evidenceId ('E1'), claimId ('C1'), or attackId ('A1').");
           }
           if (evIdx !== null) store.retractEvidence(wsId, evIdx);
           if (clIdx !== null) store.retractClaim(wsId, clIdx);
+          if (atkIdx !== null) store.retractAttack(wsId, atkIdx);
           bus.emitChange(wsId, "retracted");
           return ok({ summary: summarizeLedger(store.getLedger(wsId).claims) });
         }
@@ -945,7 +1089,7 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
         case "charmdec_record_promotion": {
           const wsId = resolveWorkspaceId();
           if (!wsId) return fail("Workspace ID is required.");
-          const branch = String(args.branch || "main").trim();
+          const branch = String(args.branch || "main").trim() || "main";
           const layerId = String(args.layerId || "").trim();
           const entries = Array.isArray(args.entries)
             ? (args.entries as Array<Record<string, unknown>>)
@@ -954,25 +1098,47 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
             return fail("layerId and non-empty entries array are required.");
           }
 
-          const recorded = entries.map(entry => {
+          const ledger = store.getLedger(wsId);
+          const validatedEntries: Array<{
+            targetType: PromotionTargetType;
+            targetId: string;
+            resourceIri: string;
+            taskId?: string;
+            verdict?: string;
+            notes?: string;
+            proof?: import("../types.js").EigeniusProofSpec;
+          }> = [];
+
+          for (const entry of entries) {
             const targetType = String(entry.targetType || "claim") as PromotionTargetType;
+            const resourceIri = String(entry.resourceIri || "").trim();
+            if (!resourceIri) {
+              return fail("Each promotion entry requires a non-empty resourceIri.");
+            }
+
             let normalizedTargetId = String(entry.targetId ?? "").trim();
             if (targetType === "claim") {
               const idx = parseIndex(normalizedTargetId, "C");
-              if (idx !== null) normalizedTargetId = String(idx);
+              if (idx === null || idx < 0 || idx >= ledger.claims.length) {
+                return fail(`Promotion target claim does not exist: ${normalizedTargetId}`);
+              }
+              normalizedTargetId = String(idx);
             } else if (targetType === "evidence") {
               const idx = parseIndex(normalizedTargetId, "E");
-              if (idx !== null) normalizedTargetId = String(idx);
-            } else {
+              if (idx === null || idx < 0 || idx >= ledger.evidence.length) {
+                return fail(`Promotion target evidence does not exist: ${normalizedTargetId}`);
+              }
+              normalizedTargetId = String(idx);
+            } else if (targetType === "workspace") {
               normalizedTargetId = normalizedTargetId || "workspace";
+            } else {
+              return fail(`Invalid promotion targetType: ${String(entry.targetType)}`);
             }
 
-            return store.recordPromotion(wsId, {
+            validatedEntries.push({
               targetType,
               targetId: normalizedTargetId,
-              branch,
-              layerId,
-              resourceIri: String(entry.resourceIri || ""),
+              resourceIri,
               taskId: entry.taskId ? String(entry.taskId) : undefined,
               verdict: entry.verdict ? String(entry.verdict) : undefined,
               notes: entry.notes ? String(entry.notes) : undefined,
@@ -981,7 +1147,21 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
                   ? (entry.proof as import("../types.js").EigeniusProofSpec)
                   : undefined,
             });
-          });
+          }
+
+          const recorded = validatedEntries.map(entry =>
+            store.recordPromotion(wsId, {
+              targetType: entry.targetType,
+              targetId: entry.targetId,
+              branch,
+              layerId,
+              resourceIri: entry.resourceIri,
+              taskId: entry.taskId,
+              verdict: entry.verdict,
+              notes: entry.notes,
+              proof: entry.proof,
+            })
+          );
 
           bus.emitChange(wsId, `eigenius_promoted:${layerId.slice(0, 12)}`);
           return ok({ recordedCount: recorded.length, promotions: recorded });

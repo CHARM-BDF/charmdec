@@ -221,6 +221,45 @@ test("Security: QuickJS-WASM blocks host access, infinite loops, derive closure 
     });
     assert.equal(r6.status, "success", r6.error);
     assert.deepEqual(r6.output, { p_value: 0.0021 });
+
+    // 6. Blocked tools / servers in settings cannot be called from scripts
+    let blockedCalls = 0;
+    const trackingTools: ToolExecutor = {
+      getToolMetadata: name => tools.getToolMetadata(name),
+      callTool: async (name, args) => {
+        blockedCalls++;
+        return tools.callTool(name, args);
+      },
+    };
+    const settings = store.loadSettings();
+    store.saveSettings({
+      ...settings,
+      blockedTools: ["id-finder__normalize"],
+      blockedServers: ["pubmed"],
+    });
+
+    const r7 = await executeEpistemicScript(store, trackingTools, {
+      workspaceId: ws.id,
+      sourceTs: `
+        async function run(ctx) {
+          return await ctx.observe("id-finder__normalize", { gene: "TP53" });
+        }
+      `,
+    });
+    assert.equal(r7.status, "error");
+    assert.match(r7.error || "", /blocked in settings/i);
+
+    const r8 = await executeEpistemicScript(store, trackingTools, {
+      workspaceId: ws.id,
+      sourceTs: `
+        async function run(ctx) {
+          return await ctx.declare("pubmed__search", { query: "TP53" });
+        }
+      `,
+    });
+    assert.equal(r8.status, "error");
+    assert.match(r8.error || "", /blocked in settings/i);
+    assert.equal(blockedCalls, 0);
   } finally {
     store.close();
   }

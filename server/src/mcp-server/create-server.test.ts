@@ -181,3 +181,139 @@ test("CharmDec MCP server drives full agent <-> workbench loop (call_tool, submi
     store.close();
   }
 });
+
+test("CharmDec MCP server supports charmdec_assert_attack, 2-level reinstatement, and charmdec_retract(attackId)", async () => {
+  const store = new SqliteLedgerStore(":memory:");
+  const bus = new WorkspaceEventBus();
+  const mcp = new MCPManager("/tmp/nonexistent", { version: 1, servers: {} });
+
+  const server = createCharmDecMcpServer({ store, mcp, bus });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+
+  const client = new Client({ name: "attack-test-agent", version: "0.1.0" }, { capabilities: {} });
+  await client.connect(clientTransport);
+
+  const liveEvents: string[] = [];
+  const unsub = bus.subscribeGlobal(ev => liveEvents.push(ev.reason));
+
+  try {
+    const toolsList = await client.listTools();
+    assert.ok(toolsList.tools.some(t => t.name === "charmdec_assert_attack"));
+
+    const parseText = (res: Awaited<ReturnType<typeof client.callTool>>) => {
+      const blocks = res.content as Array<{ type: string; text?: string }>;
+      return JSON.parse(blocks[0].text || "{}");
+    };
+
+    const ws = store.createWorkspace("Defeasible MCP Test");
+    const ev = store.recordEvidence(ws.id, {
+      toolClass: "observation",
+      status: "valid",
+      derivedFrom: [],
+      toolName: "trial__summary",
+      args: {},
+      contentText: "Effect A observed; Effect B contradicts A; Confounder C invalidates B",
+    });
+
+    const batch = parseText(
+      await client.callTool({
+        name: "charmdec_submit_claims",
+        arguments: {
+          workspaceId: ws.id,
+          claims: [
+            {
+              kind: "observed",
+              statement: "Effect A observed",
+              evidenceId: `E${ev.evidenceId + 1}`,
+              anchor: { type: "span", quote: "Effect A observed" },
+            },
+            {
+              kind: "observed",
+              statement: "Effect B contradicts A",
+              evidenceId: `E${ev.evidenceId + 1}`,
+              anchor: { type: "span", quote: "Effect B contradicts A" },
+            },
+            {
+              kind: "observed",
+              statement: "Confounder C invalidates B",
+              evidenceId: `E${ev.evidenceId + 1}`,
+              anchor: { type: "span", quote: "Confounder C invalidates B" },
+            },
+            {
+              kind: "marked",
+              statement: "Generalization from B refutes A",
+              premises: ["C2"],
+            },
+          ],
+        },
+      })
+    );
+    assert.equal(batch.claims.length, 4);
+
+    // C4 rebuts C1 -> C1 becomes contested
+    const atk1 = parseText(
+      await client.callTool({
+        name: "charmdec_assert_attack",
+        arguments: {
+          workspaceId: ws.id,
+          attackerId: "C4",
+          targetClaimId: "C1",
+          kind: "rebuts",
+          reasoning: "B-derived generalization rebuts A",
+        },
+      })
+    );
+    assert.equal(atk1.attack.label, "A1");
+    assert.equal(atk1.targetStatus, "contested");
+    assert.equal(atk1.summary.contested, 1);
+
+    // C3 undercuts C4[group 0] -> C4 defeated, C1 reinstated!
+    const atk2 = parseText(
+      await client.callTool({
+        name: "charmdec_assert_attack",
+        arguments: {
+          workspaceId: ws.id,
+          attackerId: "C3",
+          targetClaimId: "C4",
+          targetGroupIdx: 0,
+          kind: "undercuts",
+          reasoning: "Confounder C breaks the inference from C2 to C4",
+        },
+      })
+    );
+    assert.equal(atk2.attack.label, "A2");
+    assert.equal(atk2.targetStatus, "defeated");
+    assert.equal(atk2.summary.defeated, 1);
+    assert.equal(atk2.summary.contested, 0);
+
+    // charmdec_get_workspace surfaces attacks with active status
+    const wsState = parseText(
+      await client.callTool({
+        name: "charmdec_get_workspace",
+        arguments: { workspaceId: ws.id },
+      })
+    );
+    assert.equal(wsState.attacks.length, 2);
+    assert.equal(wsState.attacks[0].active, false);
+    assert.equal(wsState.attacks[1].active, true);
+
+    // Retract A2 via charmdec_retract(attackId) -> C4 revives -> C1 contested again
+    const retractRes = parseText(
+      await client.callTool({
+        name: "charmdec_retract",
+        arguments: { workspaceId: ws.id, attackId: "A2" },
+      })
+    );
+    assert.equal(retractRes.summary.defeated, 0);
+    assert.equal(retractRes.summary.contested, 1);
+
+    assert.ok(liveEvents.some(e => e.startsWith("attack_asserted:")));
+    assert.ok(liveEvents.includes("retracted"));
+  } finally {
+    unsub();
+    await client.close();
+    await server.close();
+    store.close();
+  }
+});

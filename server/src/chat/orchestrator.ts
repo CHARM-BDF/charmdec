@@ -17,6 +17,7 @@ import { serializeScriptParamDefault } from "../runner/param-utils.js";
 import { summarizeLedger } from "../../../core/src/ops.js";
 import type {
   AnchorSpec,
+  AttackKind,
   ClaimKind,
   EvidenceStatus,
   MessageToolCallRecord,
@@ -119,6 +120,40 @@ const BUILTIN_TOOLS: ToolDefinition[] = [
         },
       },
       required: ["sourceTs"],
+    },
+  },
+  {
+    name: "assert_attack",
+    description:
+      "Assert a formal defeasible dialectical attack between two claims in the verified ledger. Use `rebuts` when the attacker directly contradicts the target's conclusion (marks target `contested`), or `undercuts` when the attacker breaks the target's inference link / confounds its generalization / retracts its warrant (marks target `defeated` if all support paths are undercut, automatically reinstating anything the defeated target attacked).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        attackerId: {
+          type: "string",
+          description: "Attacking claim label (e.g. 'C4') or 0-based index.",
+        },
+        targetClaimId: {
+          type: "string",
+          description: "Target claim label (e.g. 'C1') or 0-based index.",
+        },
+        kind: {
+          type: "string",
+          enum: ["rebuts", "undercuts"],
+          description:
+            "'rebuts' contests the conclusion; 'undercuts' defeats the inference step (or one disjunctive premiseGroup).",
+        },
+        targetGroupIdx: {
+          type: "number",
+          description:
+            "Optional 0-based premiseGroup index when undercutting a single disjunctive support path. Omit for whole-claim undercuts or rebuttals.",
+        },
+        reasoning: {
+          type: "string",
+          description: "Concise scientific rationale for why this attack holds.",
+        },
+      },
+      required: ["attackerId", "targetClaimId", "kind"],
     },
   },
   {
@@ -248,6 +283,21 @@ function buildSystemPrompt(store: SqliteLedgerStore, workspaceId: string): strin
           .join("\n")
       : "(none yet)";
 
+  const atkLines =
+    snap && (snap.attacks || []).some(a => !a.retracted)
+      ? snap.attacks
+          .filter(a => !a.retracted)
+          .slice(-20)
+          .map(a => {
+            const grp =
+              a.targetGroupIdx.tag === "present"
+                ? `[group ${a.targetGroupIdx.id}]`
+                : "";
+            return `- ${a.label}: C${a.attackerId + 1} ${a.kind} C${a.targetClaimId + 1}${grp} (${a.active ? "active" : "inactive/defeated"})${a.meta.reasoning ? ` — ${a.meta.reasoning}` : ""}`;
+          })
+          .join("\n")
+      : "(none yet)";
+
   return `You are CharmDec, an evidence-first biomedical and scientific research assistant.
 
 WORKSPACE EPISTEMIC LEDGER (PERSISTENT ACROSS TURNS):
@@ -257,6 +307,9 @@ ${evLines}
 Active claims:
 ${clLines}
 
+Active dialectical attacks:
+${atkLines}
+
 MANDATORY EPISTEMIC WORKFLOW:
 1. Gather evidence using MCP tools (batch independent calls in parallel) OR call \`run_script\` to run a sandboxed TypeScript Epistemic Code-Mode script (\`ctx.observe\`, \`ctx.declare\`, \`ctx.derive\`, \`ctx.derivePython\`, \`ctx.claim\`) when filtering/joining large payloads or running Python stats.
 2. Every tool call is recorded in the server's verified Ledger as \`E1, E2, ...\`. If a tool returns \`[NO DATA]\` or an error, NEVER fabricate results.
@@ -265,8 +318,11 @@ MANDATORY EPISTEMIC WORKFLOW:
    - \`declared\`: literature/paper claim (requires \`evidenceId\` + exact \`anchor\` + \`sourceIds\` like PMID/DOI/NCT).
    - \`derived\`: computed via \`ctx.derive\` / \`ctx.derivePython\` / compute tool (requires \`evidenceId\` + \`anchor\`, plus \`premises\` if resting on earlier claims).
    - \`marked\`: your own synthesis, estimate, or clinical recommendation (requires non-empty \`premises\` referencing \`C1, C2, ...\` + \`reasoning\`; never self-certifies).
-4. In your final prose response, cite the server-assigned claim labels inline like \`[C1]\`, \`[C2, C3]\`. Do NOT emit raw \`<provenance>\` XML blocks.
-5. You may cite evidence (\`E1, ...\`) and claims (\`C1, ...\`) from earlier turns in this workspace.`;
+4. When you uncover conflicting trials, confounders, broken surrogate bridges, retracted papers, or safety exclusions, register explicit dialectical edges with \`assert_attack\` rather than leaving contradictions buried in prose:
+   - Use \`kind: "rebuts"\` when counter-evidence contradicts a claim's conclusion (marks target \`contested\` and caps downstream derived claims at \`inferred\`).
+   - Use \`kind: "undercuts"\` when evidence invalidates the inference link, confounds a generalization, or retracts a paper's warrant (marks target \`defeated\` and automatically reinstates anything the defeated target was attacking).
+5. In your final prose response, cite the server-assigned claim labels inline like \`[C1]\`, \`[C2, C3]\`. Do NOT emit raw \`<provenance>\` XML blocks.
+6. You may cite evidence (\`E1, ...\`), claims (\`C1, ...\`), and attacks (\`A1, ...\`) from earlier turns in this workspace.`;
 }
 
 interface ToolHandlerResult {
@@ -402,11 +458,32 @@ export class ChatOrchestrator {
             if (out.scriptRunId) lastScriptRunId = out.scriptRunId;
             return out;
           }
+          if (tc.name === "assert_attack") {
+            return this.handleAssertAttack(workspaceId, tc);
+          }
           if (tc.name === "inspect_evidence") {
             return this.handleInspectEvidence(workspaceId, tc);
           }
 
           // External MCP tool call -> executes in parallel & records directly in verified Ledger!
+          const settings = this.store.loadSettings();
+          const sepIdx = tc.name.indexOf("__");
+          const serverName = sepIdx === -1 ? "" : tc.name.slice(0, sepIdx);
+          if (
+            settings.blockedTools.includes(tc.name) ||
+            (serverName && settings.blockedServers.includes(serverName))
+          ) {
+            const msg = `Tool "${tc.name}" is blocked in settings.`;
+            return {
+              tc,
+              llmText: msg,
+              displayResult: msg,
+              isError: true,
+              durationMs: Date.now() - started,
+              emittedEvents: [] as SSEEvent[],
+            };
+          }
+
           const meta = this.toolExecutor.getToolMetadata(tc.name);
           const res = await this.toolExecutor.callTool(tc.name, tc.arguments);
           const evStatus: EvidenceStatus = res.isError
@@ -572,7 +649,13 @@ export class ChatOrchestrator {
 
     let hasSupersede = false;
     for (const item of ordered) {
-      if (item.supersedes !== undefined) hasSupersede = true;
+      if (
+        item.supersedes !== undefined &&
+        item.supersedes !== null &&
+        String(item.supersedes).trim() !== ""
+      ) {
+        hasSupersede = true;
+      }
     }
 
     if (hasSupersede && getRepairCount() >= maxRepairRounds) {
@@ -588,6 +671,41 @@ export class ChatOrchestrator {
         durationMs: Date.now() - started,
         emittedEvents: [] as SSEEvent[],
       };
+    }
+
+    if (hasSupersede) {
+      const currentLedger = this.store.getLedger(workspaceId);
+      const supersededInBatch = new Set<number>();
+      for (const item of ordered) {
+        if (
+          item.supersedes === undefined ||
+          item.supersedes === null ||
+          String(item.supersedes).trim() === ""
+        ) {
+          continue;
+        }
+        const oldIdx = parseLabelIndex(item.supersedes, "C");
+        let errMsg: string | null = null;
+        if (oldIdx === null || oldIdx < 0 || oldIdx >= currentLedger.claims.length) {
+          errMsg = `Repair rejected: cannot supersede non-existent claim ${String(item.supersedes)}.`;
+        } else if (currentLedger.claims[oldIdx].supersededBy.tag === "present") {
+          const replacementLabel = `C${currentLedger.claims[oldIdx].supersededBy.id + 1}`;
+          errMsg = `Repair rejected: claim C${oldIdx + 1} was already superseded by ${replacementLabel}; supersede ${replacementLabel} instead.`;
+        } else if (supersededInBatch.has(oldIdx)) {
+          errMsg = `Repair rejected: claim C${oldIdx + 1} cannot be superseded more than once in the same batch.`;
+        }
+        if (errMsg) {
+          return {
+            tc,
+            llmText: errMsg,
+            displayResult: errMsg,
+            isError: true,
+            durationMs: Date.now() - started,
+            emittedEvents: [] as SSEEvent[],
+          };
+        }
+        supersededInBatch.add(oldIdx!);
+      }
     }
 
     if (hasSupersede) incRepairCount();
@@ -774,6 +892,95 @@ export class ChatOrchestrator {
         {
           event: "script_run" as const,
           data: runRec as unknown as Record<string, unknown>,
+        },
+      ],
+    };
+  }
+
+  private handleAssertAttack(workspaceId: string, tc: ToolCall) {
+    const started = Date.now();
+    const attackerId = parseLabelIndex(
+      tc.arguments.attackerId as string | number,
+      "C"
+    );
+    const targetClaimId = parseLabelIndex(
+      tc.arguments.targetClaimId as string | number,
+      "C"
+    );
+    const kind = tc.arguments.kind as AttackKind;
+    const rawGroup = tc.arguments.targetGroupIdx;
+    const reasoning =
+      typeof tc.arguments.reasoning === "string"
+        ? tc.arguments.reasoning.trim()
+        : undefined;
+
+    if (
+      attackerId === null ||
+      targetClaimId === null ||
+      attackerId === targetClaimId ||
+      (kind !== "rebuts" && kind !== "undercuts")
+    ) {
+      const msg =
+        "Invalid assert_attack arguments: provide distinct attackerId & targetClaimId (e.g. 'C4', 'C1') and kind ('rebuts' | 'undercuts').";
+      return {
+        tc,
+        llmText: msg,
+        displayResult: msg,
+        isError: true,
+        durationMs: Date.now() - started,
+        emittedEvents: [] as SSEEvent[],
+      };
+    }
+
+    const targetGroupIdx: number | null =
+      kind === "undercuts" &&
+      typeof rawGroup === "number" &&
+      Number.isInteger(rawGroup) &&
+      rawGroup >= 0
+        ? rawGroup
+        : null;
+
+    const { attackId, ledger } = this.store.assertAttack(workspaceId, {
+      attackerId,
+      targetClaimId,
+      targetGroupIdx,
+      kind,
+      reasoning,
+    });
+    const summary = summarizeLedger(ledger.claims);
+    const targetStatus = ledger.claims[targetClaimId]?.status ?? "unknown";
+    const serialized = JSON.stringify(
+      {
+        attack: {
+          label: `A${attackId + 1}`,
+          attackId,
+          attacker: `C${attackerId + 1}`,
+          target: `C${targetClaimId + 1}`,
+          targetGroupIdx,
+          kind,
+        },
+        targetStatus,
+        summary,
+      },
+      null,
+      2
+    );
+
+    return {
+      tc,
+      llmText: serialized,
+      displayResult: serialized,
+      isError: false,
+      durationMs: Date.now() - started,
+      emittedEvents: [
+        {
+          event: "claims" as const,
+          data: {
+            attackId,
+            label: `A${attackId + 1}`,
+            kind,
+            targetStatus,
+          },
         },
       ],
     };
