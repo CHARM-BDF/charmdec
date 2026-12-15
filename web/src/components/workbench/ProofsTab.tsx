@@ -17,6 +17,7 @@ import {
   extractProofParts,
 } from "../../lib/proof-ui.ts";
 import { simulateRetractions, type WhatIfSimulation } from "../../lib/whatif.ts";
+import DisputeTreeSection, { computeDisputeTreeRoots } from "./DisputeTree.tsx";
 import type {
   EigeniusPromotionRecord,
   HydratedAttack,
@@ -772,7 +773,7 @@ export default function ProofsTab() {
     {}
   );
   const [showUnlinked, setShowUnlinked] = useState(false);
-  const [showAttackBar, setShowAttackBar] = useState(false);
+  const [proofView, setProofView] = useState<"all" | "disputes" | "derivations">("all");
 
   const sim = useMemo(
     () =>
@@ -817,8 +818,13 @@ export default function ProofsTab() {
     [snapshot?.promotions]
   );
 
-  // Top-level derived conclusions: active claims that either have premises, an Eigenius proof,
-  // or incoming dialectical attacks, and aren't solely an intermediate premise of another derivation.
+  const disputeRoots = useMemo(
+    () => computeDisputeTreeRoots(attacks, claimsById),
+    [attacks, claimsById]
+  );
+
+  // Top-level derived conclusions: active claims that either have premises or an Eigenius proof,
+  // and aren't solely an intermediate premise of another derivation.
   const { rootProofs, unlinkedFacts } = useMemo(() => {
     const active = (snapshot?.claims || []).filter(
       c => c.status !== "superseded" && c.status !== "retracted"
@@ -834,17 +840,11 @@ export default function ProofsTab() {
       }
     }
 
-    const attackedClaimIds = new Set<number>();
-    for (const a of attacks) {
-      if (!a.retracted) attackedClaimIds.add(a.targetClaimId);
-    }
-
     const derived = active
       .filter(
         c =>
           c.premises.length > 0 ||
-          Boolean(promoByClaimId.get(c.id)?.proof) ||
-          attackedClaimIds.has(c.id)
+          Boolean(promoByClaimId.get(c.id)?.proof)
       )
       .filter(c => !usedAsPremise.has(c.id))
       .sort((a, b) => {
@@ -859,7 +859,7 @@ export default function ProofsTab() {
 
     const standalone = active.filter(c => !inAnyDerivation.has(c.id));
     return { rootProofs: derived, unlinkedFacts: standalone };
-  }, [snapshot?.claims, promoByClaimId, attacks]);
+  }, [snapshot?.claims, promoByClaimId]);
 
   if (!snapshot) return null;
 
@@ -877,105 +877,105 @@ export default function ProofsTab() {
   return (
     <div className="h-full overflow-y-auto bg-white dark:bg-zinc-950">
       <div className="max-w-7xl mx-auto px-6 py-7 space-y-12">
-        {/* Top bar: Quiet collapsible Dialectical Attacks disclosure + What-If Mode Toggle */}
-        <div className="space-y-2.5 -mb-6">
-          <div className="flex items-center justify-between gap-3">
-            {attacks.some(a => !a.retracted) ? (() => {
-              const liveAttacks = attacks.filter(a => !a.retracted);
-              const nRebut = liveAttacks.filter(a => a.kind === "rebuts").length;
-              const nUndercut = liveAttacks.filter(a => a.kind === "undercuts").length;
-              return (
-                <button
-                  type="button"
-                  onClick={() => setShowAttackBar(v => !v)}
-                  className="inline-flex items-center gap-1.5 text-[11px] text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200 transition-colors"
-                >
-                  {showAttackBar ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                  <Swords size={11} className="text-rose-500/80" />
-                  <span>
-                    Dialectical attacks ({nRebut} rebuts · {nUndercut} undercuts)
-                  </span>
-                </button>
-              );
-            })() : (
-              <div />
-            )}
-            <button
-              type="button"
-              onClick={() => setWhatIfMode(!whatIfMode)}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors shrink-0 ${
-                whatIfMode
-                  ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
-                  : "border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-900"
-              }`}
-              title="Click any premise, evidence, attack hook, or 'Test undercut' to run bidirectional What-If simulation without modifying the ledger"
-            >
-              <FlaskConical size={12} />
-              <span>{whatIfMode ? "What-If Mode: On" : "What-If Mode"}</span>
-            </button>
-          </div>
-
-          {showAttackBar && attacks.some(a => !a.retracted) && (
-            <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-              {attacks
-                .filter(a => !a.retracted)
-                .map(atk => {
-                  const active = sim.simulatedAttackActive.get(atk.id) ?? false;
-                  const attLabel =
-                    claimsById.get(atk.attackerId)?.label ??
-                    `C${atk.attackerId + 1}`;
-                  const tgtLabel =
-                    claimsById.get(atk.targetClaimId)?.label ??
-                    `C${atk.targetClaimId + 1}`;
-                  return (
-                  <button
-                    key={`bar-${atk.id}`}
-                    type="button"
-                    onClick={() => {
-                      if (whatIfMode) {
-                        toggleWhatIfAttack(atk.id);
-                      } else {
-                        const el = document.getElementById(
-                          `proof-claim-${atk.targetClaimId}`
-                        );
-                        if (el) {
-                          el.scrollIntoView({ behavior: "smooth", block: "center" });
-                        }
-                        focusClaim(atk.targetClaimId, false);
-                      }
-                    }}
-                      title={
-                        `${atk.label}: ${attLabel} ${atk.kind} ${tgtLabel}` +
-                        (atk.meta.reasoning ? ` — ${atk.meta.reasoning}` : "") +
-                        (whatIfMode
-                          ? " (Click to toggle in What-If)"
-                          : " (Click to inspect target)")
-                      }
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono text-[10px] font-semibold border transition-colors ${
-                        !active
-                          ? "bg-zinc-100 text-zinc-500 border-zinc-300 line-through dark:bg-zinc-900 dark:text-zinc-400 dark:border-zinc-700"
-                          : atk.kind === "undercuts"
-                            ? "bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800"
-                            : "bg-amber-50 text-amber-900 border-amber-400 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-700"
-                      }`}
-                    >
-                      {atk.kind === "undercuts" ? (
-                        <Zap size={9} />
-                      ) : (
-                        <Swords size={9} />
-                      )}
-                      <span>
-                        {attLabel} {atk.kind} {tgtLabel}
-                        {!active ? " (off)" : ""}
-                      </span>
-                    </button>
-                  );
-                })}
+        {/* Top bar: Clean view switcher (Dispute Trees vs Gentzen Derivations) + What-If Mode Toggle */}
+        <div className="flex items-center justify-between gap-3 flex-wrap -mb-4">
+          {disputeRoots.length > 0 ? (
+            <div className="inline-flex items-center rounded-lg bg-zinc-100/90 dark:bg-zinc-800/80 p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setProofView("all")}
+                className={`px-2.5 py-1 rounded-md transition-colors ${
+                  proofView === "all"
+                    ? "bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 font-semibold shadow-sm"
+                    : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                }`}
+              >
+                All
+              </button>
+              <button
+                type="button"
+                onClick={() => setProofView("disputes")}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md transition-colors ${
+                  proofView === "disputes"
+                    ? "bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 font-semibold shadow-sm"
+                    : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                }`}
+              >
+                <Swords size={11} className="text-rose-500" />
+                <span>Dispute Trees</span>
+                <span className="font-mono text-[10px] text-zinc-400">
+                  {disputeRoots.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setProofView("derivations")}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md transition-colors ${
+                  proofView === "derivations"
+                    ? "bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 font-semibold shadow-sm"
+                    : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                }`}
+              >
+                <span>Derivations</span>
+                <span className="font-mono text-[10px] text-zinc-400">
+                  {rootProofs.length}
+                </span>
+              </button>
             </div>
+          ) : (
+            <div />
           )}
+
+          <button
+            type="button"
+            onClick={() => setWhatIfMode(!whatIfMode)}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors shrink-0 ${
+              whatIfMode
+                ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+                : "border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-900"
+            }`}
+            title="Click any claim, attack edge, or 'Test undercut' to run bidirectional What-If simulation without modifying the ledger"
+          >
+            <FlaskConical size={12} />
+            <span>{whatIfMode ? "What-If Mode: On" : "What-If Mode"}</span>
+          </button>
         </div>
 
-        {rootProofs.map((root, idx) => {
+        {/* ASPIC+ / Dung Dispute Trees (PRO / CON / Reinstatement) */}
+        {disputeRoots.length > 0 &&
+          (proofView === "all" || proofView === "disputes") && (
+            <div className="space-y-10">
+              {disputeRoots.map((dRoot, dIdx) => (
+                <section
+                  key={`dispute-${dRoot.rootClaimId}`}
+                  id={`proof-claim-${dRoot.rootClaimId}`}
+                  className={
+                    dIdx > 0
+                      ? "pt-10 border-t border-zinc-200/80 dark:border-zinc-800/80"
+                      : ""
+                  }
+                >
+                  <DisputeTreeSection
+                    root={dRoot}
+                    attacks={attacks}
+                    claimsById={claimsById}
+                    evById={evById}
+                    sim={sim}
+                    whatIfMode={whatIfMode}
+                    onInspectClaim={id => focusClaim(id, false)}
+                    onInspectEvidence={(id, span) => focusEvidence(id, span)}
+                    onToggleWhatIfClaim={toggleWhatIfClaim}
+                    onToggleWhatIfAttack={toggleWhatIfAttack}
+                    onToggleWhatIfUndercut={toggleWhatIfUndercut}
+                  />
+                </section>
+              ))}
+            </div>
+          )}
+
+        {/* Gentzen Natural-Deduction Derivations */}
+        {(proofView === "all" || proofView === "derivations") &&
+          rootProofs.map((root, idx) => {
           const promo = promoByClaimId.get(root.id);
           const verified = isVerifiedVerdict(promo?.verdict);
           const { rules } = extractProofParts(promo?.proof?.tree);
@@ -988,7 +988,7 @@ export default function ProofsTab() {
               key={root.id}
               id={`proof-claim-${root.id}`}
               className={
-                idx > 0
+                idx > 0 || (proofView === "all" && disputeRoots.length > 0)
                   ? "pt-10 border-t border-zinc-200/80 dark:border-zinc-800/80"
                   : ""
               }
@@ -1064,7 +1064,8 @@ export default function ProofsTab() {
         })}
 
         {/* Quiet disclosure for standalone facts not part of a derivation */}
-        {unlinkedFacts.length > 0 && (
+        {(proofView === "all" || proofView === "derivations") &&
+          unlinkedFacts.length > 0 && (
           <div className="pt-6 border-t border-zinc-200/70 dark:border-zinc-800/70">
             <button
               type="button"
