@@ -37,6 +37,7 @@ function shortToolServer(toolName: string): string {
 
 interface DerivationProps {
   claim: HydratedClaim;
+  isRoot?: boolean;
   claimsById: Map<number, HydratedClaim>;
   evById: Map<number, HydratedEvidence>;
   attacks: HydratedAttack[];
@@ -71,6 +72,7 @@ interface DerivationProps {
  */
 function GentzenNode({
   claim,
+  isRoot = false,
   claimsById,
   evById,
   attacks,
@@ -110,12 +112,21 @@ function GentzenNode({
   const incomingUndercuts = attacks.filter(
     a => !a.retracted && a.kind === "undercuts" && a.targetClaimId === claim.id
   );
-  const incomingRebuts = attacks.filter(
-    a => !a.retracted && a.kind === "rebuts" && a.targetClaimId === claim.id
-  );
-  const outgoingAttacks = attacks.filter(
-    a => !a.retracted && a.attackerId === claim.id
-  );
+  const incomingRebuts = attacks.filter(a => {
+    if (a.retracted || a.kind !== "rebuts" || a.targetClaimId !== claim.id) {
+      return false;
+    }
+    // On non-root premises inside another proof tree, only show active rebuttals
+    // (or all rebuttals when What-If Mode is active) so defeated cross-tree attacks
+    // don't clutter unrelated derivations.
+    const active = sim.simulatedAttackActive.get(a.id) ?? false;
+    return isRoot || whatIfMode || active;
+  });
+  // Only show outgoing attack notes on the root conclusion of a derivation,
+  // never on leaf/intermediate premises inside unrelated proof trees.
+  const outgoingAttacks = isRoot
+    ? attacks.filter(a => !a.retracted && a.attackerId === claim.id)
+    : [];
   const hasHypoUndercut = sim.simulatedUndercuts.some(
     u => u.targetClaimId === claim.id
   );
@@ -148,157 +159,186 @@ function GentzenNode({
   const nextVisited = new Set(visited);
   nextVisited.add(claim.id);
 
-  const renderUndercutHooks = () => (
-    <>
-      {incomingUndercuts.map(atk => {
-        const active = sim.simulatedAttackActive.get(atk.id) ?? false;
-        const attacker = claimsById.get(atk.attackerId);
-        const groupSuffix =
-          atk.targetGroupIdx.tag === "present"
-            ? `[g${atk.targetGroupIdx.id + 1}]`
-            : "";
-        return (
-          <span
-            key={atk.id}
-            className="inline-flex items-center gap-1 whitespace-nowrap"
-          >
+  const renderUndercutHooks = () => {
+    const anyActiveUndercut = incomingUndercuts.some(
+      a => sim.simulatedAttackActive.get(a.id) ?? false
+    );
+    return (
+      <>
+        {incomingUndercuts.length > 0 && (
+          <span className="inline-flex items-center gap-1 whitespace-nowrap">
             <span
-              className={`w-3.5 border-t-2 border-dashed ${
-                active
+              className={`w-3 border-t-2 border-dashed ${
+                anyActiveUndercut
                   ? "border-rose-500 dark:border-rose-400"
                   : "border-zinc-300 dark:border-zinc-700"
               }`}
             />
-            <button
-              type="button"
-              onClick={() =>
-                whatIfMode
-                  ? onToggleWhatIfAttack(atk.id)
-                  : onInspectClaim(atk.attackerId)
-              }
-              title={
-                `${atk.label}: ${attacker?.label ?? `C${atk.attackerId + 1}`} undercuts ${claim.label}${groupSuffix}` +
-                (atk.meta.reasoning ? ` — ${atk.meta.reasoning}` : "") +
-                (whatIfMode
-                  ? " (Click to toggle attack in What-If)"
-                  : " (Click to inspect attacker)")
-              }
-              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold border transition-colors ${
-                active
-                  ? "bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800"
-                  : "bg-zinc-100/80 text-zinc-400 border-zinc-200 line-through hover:text-zinc-600 dark:bg-zinc-900 dark:text-zinc-500 dark:border-zinc-800"
+            <span
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono border ${
+                anyActiveUndercut
+                  ? "bg-rose-50/90 text-rose-700 border-rose-300 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800"
+                  : "bg-zinc-100/80 text-zinc-400 border-zinc-200 dark:bg-zinc-900 dark:text-zinc-500 dark:border-zinc-800"
               }`}
             >
+              <Zap size={9} className="shrink-0" />
+              <span className="font-medium">undercut by</span>
+              {incomingUndercuts.map((atk, idx) => {
+                const active = sim.simulatedAttackActive.get(atk.id) ?? false;
+                const attacker = claimsById.get(atk.attackerId);
+                const groupSuffix =
+                  atk.targetGroupIdx.tag === "present"
+                    ? `[g${atk.targetGroupIdx.id + 1}]`
+                    : "";
+                return (
+                  <span key={atk.id} className="inline-flex items-center">
+                    {idx > 0 && <span className="text-zinc-400 mr-0.5">,</span>}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        whatIfMode
+                          ? onToggleWhatIfAttack(atk.id)
+                          : onInspectClaim(atk.attackerId)
+                      }
+                      title={
+                        `${atk.label}: ${attacker?.label ?? `C${atk.attackerId + 1}`} undercuts ${claim.label}${groupSuffix}` +
+                        (atk.meta.reasoning ? ` — ${atk.meta.reasoning}` : "") +
+                        (whatIfMode
+                          ? " (Click to toggle attack in What-If)"
+                          : " (Click to inspect attacker)")
+                      }
+                      className={`font-bold hover:underline px-0.5 rounded ${
+                        active
+                          ? "text-rose-800 dark:text-rose-200"
+                          : "text-zinc-400 dark:text-zinc-500 line-through"
+                      }`}
+                    >
+                      {attacker?.label ?? `C${atk.attackerId + 1}`}
+                      {groupSuffix}
+                    </button>
+                  </span>
+                );
+              })}
+            </span>
+          </span>
+        )}
+        {hasHypoUndercut && (
+          <span className="inline-flex items-center gap-1 whitespace-nowrap">
+            <span className="w-3 border-t-2 border-dashed border-rose-500" />
+            <button
+              type="button"
+              onClick={() => onToggleWhatIfUndercut(claim.id, null)}
+              title="Click to remove hypothetical undercut"
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-rose-600 text-white hover:bg-rose-700"
+            >
               <Zap size={9} />
-              <span>
-                undercut by {attacker?.label ?? `C${atk.attackerId + 1}`}
-                {groupSuffix}
-              </span>
+              <span>what-if undercut</span>
+              <X size={9} />
             </button>
           </span>
-        );
-      })}
-      {hasHypoUndercut && (
-        <span className="inline-flex items-center gap-1 whitespace-nowrap">
-          <span className="w-3.5 border-t-2 border-dashed border-rose-500" />
+        )}
+        {whatIfMode && !hasHypoUndercut && (
           <button
             type="button"
             onClick={() => onToggleWhatIfUndercut(claim.id, null)}
-            title="Click to remove hypothetical undercut"
-            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-rose-600 text-white hover:bg-rose-700"
+            title={`Test a hypothetical undercut on ${claim.label}'s inference bar without modifying the ledger`}
+            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-mono font-medium border border-dashed border-rose-300 text-rose-600 hover:bg-rose-50 dark:border-rose-800 dark:text-rose-400 dark:hover:bg-rose-950/40 whitespace-nowrap"
           >
-            <Zap size={9} />
-            <span>what-if undercut</span>
-            <X size={9} />
+            <Zap size={8} />
+            <span>Test undercut</span>
           </button>
-        </span>
-      )}
-      {whatIfMode && !hasHypoUndercut && (
-        <button
-          type="button"
-          onClick={() => onToggleWhatIfUndercut(claim.id, null)}
-          title={`Test a hypothetical undercut on ${claim.label}'s inference bar without modifying the ledger`}
-          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-mono font-medium border border-dashed border-rose-300 text-rose-600 hover:bg-rose-50 dark:border-rose-800 dark:text-rose-400 dark:hover:bg-rose-950/40 whitespace-nowrap"
-        >
-          <Zap size={8} />
-          <span>Test undercut</span>
-        </button>
-      )}
-    </>
-  );
+        )}
+      </>
+    );
+  };
 
   const renderRebuttalChips = () => {
     if (incomingRebuts.length === 0 && outgoingAttacks.length === 0) return null;
+    const anyActiveRebut = incomingRebuts.some(
+      a => sim.simulatedAttackActive.get(a.id) ?? false
+    );
     return (
-      <div className="mt-1.5 flex items-center justify-center gap-1.5 flex-wrap">
-        {incomingRebuts.map(atk => {
-          const active = sim.simulatedAttackActive.get(atk.id) ?? false;
-          const attacker = claimsById.get(atk.attackerId);
-          return (
-            <button
-              key={`in-${atk.id}`}
-              type="button"
-              onClick={() =>
-                whatIfMode
-                  ? onToggleWhatIfAttack(atk.id)
-                  : onInspectClaim(atk.attackerId)
-              }
-              title={
-                `${atk.label}: ${attacker?.label ?? `C${atk.attackerId + 1}`} rebuts ${claim.label}` +
-                (atk.meta.reasoning ? ` — ${atk.meta.reasoning}` : "") +
-                (whatIfMode
-                  ? " (Click to toggle rebuttal in What-If)"
-                  : " (Click to inspect rebutting claim)")
-              }
-              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold border transition-colors ${
-                active
-                  ? "bg-amber-50 text-amber-900 border-amber-400 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-700"
-                  : "bg-zinc-100/80 text-zinc-500 border-zinc-300 line-through hover:text-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:border-zinc-700"
-              }`}
-            >
-              <Swords size={9} />
-              <span>
-                rebutted by {attacker?.label ?? `C${atk.attackerId + 1}`}
-                {!active ? " (defeated)" : ""}
-              </span>
-            </button>
-          );
-        })}
-        {outgoingAttacks.map(atk => {
-          const active = sim.simulatedAttackActive.get(atk.id) ?? false;
-          const target = claimsById.get(atk.targetClaimId);
-          return (
-            <button
-              key={`out-${atk.id}`}
-              type="button"
-              onClick={() =>
-                whatIfMode
-                  ? onToggleWhatIfAttack(atk.id)
-                  : onInspectClaim(atk.targetClaimId)
-              }
-              title={
-                `${atk.label}: ${claim.label} ${atk.kind} ${target?.label ?? `C${atk.targetClaimId + 1}`}` +
-                (atk.meta.reasoning ? ` — ${atk.meta.reasoning}` : "") +
-                (whatIfMode
-                  ? " (Click to toggle attack in What-If)"
-                  : " (Click to inspect target claim)")
-              }
-              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold border transition-colors ${
-                !active
-                  ? "bg-zinc-100/80 text-zinc-500 border-zinc-300 line-through hover:text-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:border-zinc-700"
-                  : atk.kind === "undercuts"
-                    ? "bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800"
-                    : "bg-amber-50 text-amber-900 border-amber-400 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-700"
-              }`}
-            >
-              {atk.kind === "undercuts" ? <Zap size={9} /> : <Swords size={9} />}
-              <span>
-                → {atk.kind} {target?.label ?? `C${atk.targetClaimId + 1}`}
-                {!active ? " (inactive)" : ""}
-              </span>
-            </button>
-          );
-        })}
+      <div className="mt-1 flex items-center justify-center gap-2.5 flex-wrap text-[10px] font-mono">
+        {incomingRebuts.length > 0 && (
+          <span
+            className={`inline-flex items-center gap-1 ${
+              anyActiveRebut
+                ? "text-amber-800 dark:text-amber-300"
+                : "text-zinc-400 dark:text-zinc-500"
+            }`}
+          >
+            <Swords size={9} className="shrink-0" />
+            <span>rebutted by</span>
+            {incomingRebuts.map((atk, idx) => {
+              const active = sim.simulatedAttackActive.get(atk.id) ?? false;
+              const attacker = claimsById.get(atk.attackerId);
+              return (
+                <span key={`in-${atk.id}`} className="inline-flex items-center">
+                  {idx > 0 && <span className="text-zinc-400 mr-0.5">,</span>}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      whatIfMode
+                        ? onToggleWhatIfAttack(atk.id)
+                        : onInspectClaim(atk.attackerId)
+                    }
+                    title={
+                      `${atk.label}: ${attacker?.label ?? `C${atk.attackerId + 1}`} rebuts ${claim.label}` +
+                      (atk.meta.reasoning ? ` — ${atk.meta.reasoning}` : "") +
+                      (whatIfMode
+                        ? " (Click to toggle rebuttal in What-If)"
+                        : " (Click to inspect rebutting claim)")
+                    }
+                    className={`font-semibold hover:underline ${
+                      active ? "" : "line-through opacity-70"
+                    }`}
+                  >
+                    {attacker?.label ?? `C${atk.attackerId + 1}`}
+                    {!active ? " (defeated)" : ""}
+                  </button>
+                </span>
+              );
+            })}
+          </span>
+        )}
+        {outgoingAttacks.length > 0 && (
+          <span className="inline-flex items-center gap-1 text-zinc-400 dark:text-zinc-500">
+            {outgoingAttacks.map((atk, idx) => {
+              const active = sim.simulatedAttackActive.get(atk.id) ?? false;
+              const target = claimsById.get(atk.targetClaimId);
+              return (
+                <span key={`out-${atk.id}`} className="inline-flex items-center gap-0.5">
+                  {idx > 0 && <span className="mx-0.5">·</span>}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      whatIfMode
+                        ? onToggleWhatIfAttack(atk.id)
+                        : onInspectClaim(atk.targetClaimId)
+                    }
+                    title={
+                      `${atk.label}: ${claim.label} ${atk.kind} ${target?.label ?? `C${atk.targetClaimId + 1}`}` +
+                      (atk.meta.reasoning ? ` — ${atk.meta.reasoning}` : "") +
+                      (whatIfMode
+                        ? " (Click to toggle attack in What-If)"
+                        : " (Click to inspect target claim)")
+                    }
+                    className={`hover:underline ${
+                      !active
+                        ? "line-through text-zinc-400 dark:text-zinc-500"
+                        : atk.kind === "undercuts"
+                          ? "text-rose-600/80 dark:text-rose-400/80"
+                          : "text-amber-700/90 dark:text-amber-400/90"
+                    }`}
+                  >
+                    → {atk.kind} {target?.label ?? `C${atk.targetClaimId + 1}`}
+                    {!active ? " (off)" : ""}
+                  </button>
+                </span>
+              );
+            })}
+          </span>
+        )}
       </div>
     );
   };
@@ -732,6 +772,7 @@ export default function ProofsTab() {
     {}
   );
   const [showUnlinked, setShowUnlinked] = useState(false);
+  const [showAttackBar, setShowAttackBar] = useState(false);
 
   const sim = useMemo(
     () =>
@@ -836,13 +877,46 @@ export default function ProofsTab() {
   return (
     <div className="h-full overflow-y-auto bg-white dark:bg-zinc-950">
       <div className="max-w-7xl mx-auto px-6 py-7 space-y-12">
-        {/* Top bar: Dialectical Attacks quick strip + Quiet What-If Mode Toggle */}
-        <div className="flex items-start justify-between gap-3 flex-wrap -mb-6">
-          {attacks.some(a => !a.retracted) ? (
-            <div className="flex items-center gap-1.5 flex-wrap flex-1 min-w-0">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mr-1">
-                Dialectical Attacks:
-              </span>
+        {/* Top bar: Quiet collapsible Dialectical Attacks disclosure + What-If Mode Toggle */}
+        <div className="space-y-2.5 -mb-6">
+          <div className="flex items-center justify-between gap-3">
+            {attacks.some(a => !a.retracted) ? (() => {
+              const liveAttacks = attacks.filter(a => !a.retracted);
+              const nRebut = liveAttacks.filter(a => a.kind === "rebuts").length;
+              const nUndercut = liveAttacks.filter(a => a.kind === "undercuts").length;
+              return (
+                <button
+                  type="button"
+                  onClick={() => setShowAttackBar(v => !v)}
+                  className="inline-flex items-center gap-1.5 text-[11px] text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200 transition-colors"
+                >
+                  {showAttackBar ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                  <Swords size={11} className="text-rose-500/80" />
+                  <span>
+                    Dialectical attacks ({nRebut} rebuts · {nUndercut} undercuts)
+                  </span>
+                </button>
+              );
+            })() : (
+              <div />
+            )}
+            <button
+              type="button"
+              onClick={() => setWhatIfMode(!whatIfMode)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors shrink-0 ${
+                whatIfMode
+                  ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+                  : "border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-900"
+              }`}
+              title="Click any premise, evidence, attack hook, or 'Test undercut' to run bidirectional What-If simulation without modifying the ledger"
+            >
+              <FlaskConical size={12} />
+              <span>{whatIfMode ? "What-If Mode: On" : "What-If Mode"}</span>
+            </button>
+          </div>
+
+          {showAttackBar && attacks.some(a => !a.retracted) && (
+            <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
               {attacks
                 .filter(a => !a.retracted)
                 .map(atk => {
@@ -854,14 +928,22 @@ export default function ProofsTab() {
                     claimsById.get(atk.targetClaimId)?.label ??
                     `C${atk.targetClaimId + 1}`;
                   return (
-                    <button
-                      key={`bar-${atk.id}`}
-                      type="button"
-                      onClick={() =>
-                        whatIfMode
-                          ? toggleWhatIfAttack(atk.id)
-                          : focusClaim(atk.targetClaimId, false)
+                  <button
+                    key={`bar-${atk.id}`}
+                    type="button"
+                    onClick={() => {
+                      if (whatIfMode) {
+                        toggleWhatIfAttack(atk.id);
+                      } else {
+                        const el = document.getElementById(
+                          `proof-claim-${atk.targetClaimId}`
+                        );
+                        if (el) {
+                          el.scrollIntoView({ behavior: "smooth", block: "center" });
+                        }
+                        focusClaim(atk.targetClaimId, false);
                       }
+                    }}
                       title={
                         `${atk.label}: ${attLabel} ${atk.kind} ${tgtLabel}` +
                         (atk.meta.reasoning ? ` — ${atk.meta.reasoning}` : "") +
@@ -890,22 +972,7 @@ export default function ProofsTab() {
                   );
                 })}
             </div>
-          ) : (
-            <div />
           )}
-          <button
-            type="button"
-            onClick={() => setWhatIfMode(!whatIfMode)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors shrink-0 ${
-              whatIfMode
-                ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
-                : "border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-900"
-            }`}
-            title="Click any premise, evidence, attack hook, or 'Test undercut' to run bidirectional What-If simulation without modifying the ledger"
-          >
-            <FlaskConical size={12} />
-            <span>{whatIfMode ? "What-If Mode: On" : "What-If Mode"}</span>
-          </button>
         </div>
 
         {rootProofs.map((root, idx) => {
@@ -919,6 +986,7 @@ export default function ProofsTab() {
           return (
             <section
               key={root.id}
+              id={`proof-claim-${root.id}`}
               className={
                 idx > 0
                   ? "pt-10 border-t border-zinc-200/80 dark:border-zinc-800/80"
@@ -947,6 +1015,7 @@ export default function ProofsTab() {
                 <div className="w-max min-w-full flex justify-center px-2">
                   <GentzenNode
                     claim={root}
+                    isRoot
                     claimsById={claimsById}
                     evById={evById}
                     attacks={attacks}

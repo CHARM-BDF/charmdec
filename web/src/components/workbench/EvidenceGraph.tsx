@@ -791,22 +791,37 @@ export default function EvidenceGraph() {
     ]
   );
 
-  const { nonRetractedAttackCount, rebutsCount, undercutsCount, attackNodeKeys } = useMemo(() => {
+  const {
+    nonRetractedAttackCount,
+    rebutsCount,
+    undercutsCount,
+    attackNodeKeys,
+    incomingAttackCountsByClaim,
+  } = useMemo(() => {
     const active = (snapshot?.attacks || []).filter(a => !a.retracted);
     const keys = new Set<string>();
+    const byClaim = new Map<number, { rebuts: number; undercuts: number }>();
     let rebuts = 0;
     let undercuts = 0;
     for (const a of active) {
       keys.add(`cl:${a.attackerId}`);
       keys.add(`cl:${a.targetClaimId}`);
-      if (a.kind === "rebuts") rebuts++;
-      else undercuts++;
+      const prev = byClaim.get(a.targetClaimId) || { rebuts: 0, undercuts: 0 };
+      if (a.kind === "rebuts") {
+        rebuts++;
+        prev.rebuts++;
+      } else {
+        undercuts++;
+        prev.undercuts++;
+      }
+      byClaim.set(a.targetClaimId, prev);
     }
     return {
       nonRetractedAttackCount: active.length,
       rebutsCount: rebuts,
       undercutsCount: undercuts,
       attackNodeKeys: keys,
+      incomingAttackCountsByClaim: byClaim,
     };
   }, [snapshot?.attacks]);
 
@@ -1261,11 +1276,11 @@ export default function EvidenceGraph() {
                   stroke={stroke}
                   strokeWidth={
                     isAttack
-                      ? isHighlighted
-                        ? 3.25
+                      ? isHighlighted || focusAttacksOnly
+                        ? 2.75
                         : attackActive
-                          ? 2.25
-                          : 1.75
+                          ? 1.75
+                          : 1.3
                       : isHighlighted
                         ? 2.5
                         : 1.5
@@ -1275,13 +1290,15 @@ export default function EvidenceGraph() {
                   opacity={
                     isDimmed
                       ? 0.08
-                      : isAttack && !attackActive
-                        ? 0.6
-                        : isHighlighted
-                          ? 0.98
-                          : isAttack
-                            ? 0.92
-                            : 0.55
+                      : isHighlighted || focusAttacksOnly
+                        ? isAttack && !attackActive
+                          ? 0.65
+                          : 0.95
+                        : isAttack
+                          ? attackActive
+                            ? 0.45
+                            : 0.22
+                          : 0.55
                   }
                   className="transition-all duration-150"
                 />
@@ -1582,14 +1599,29 @@ export default function EvidenceGraph() {
                           }`
                         : ""}
                     </span>
-                    {c.meta.sourceIds && c.meta.sourceIds.length > 0 && (
-                      <span className="text-violet-500 dark:text-violet-400 truncate max-w-[110px]">
-                        {c.meta.sourceIds[0]}
-                        {c.meta.sourceIds.length > 1
-                          ? ` +${c.meta.sourceIds.length - 1}`
-                          : ""}
-                      </span>
-                    )}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {(() => {
+                        const atkCnt = incomingAttackCountsByClaim.get(c.id);
+                        if (!atkCnt) return null;
+                        return (
+                          <span
+                            title={`${atkCnt.undercuts} undercut(s), ${atkCnt.rebuts} rebuttal(s) targeting ${c.label}`}
+                            className="inline-flex items-center gap-1 text-[9px] font-mono text-rose-600/80 dark:text-rose-400/80"
+                          >
+                            {atkCnt.undercuts > 0 && <span>⚡{atkCnt.undercuts}</span>}
+                            {atkCnt.rebuts > 0 && <span>⚔{atkCnt.rebuts}</span>}
+                          </span>
+                        );
+                      })()}
+                      {c.meta.sourceIds && c.meta.sourceIds.length > 0 && (
+                        <span className="text-violet-500 dark:text-violet-400 truncate max-w-[100px]">
+                          {c.meta.sourceIds[0]}
+                          {c.meta.sourceIds.length > 1
+                            ? ` +${c.meta.sourceIds.length - 1}`
+                            : ""}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </button>
               );
@@ -1801,6 +1833,12 @@ export default function EvidenceGraph() {
                 isAttackHovered ||
                 (focusKey !== null && activeEdges.has(edge.id));
               const isDimmed = isFocusActive && !isHighlighted;
+
+              // Keep the graph calm at rest: only render floating attack pills when
+              // focused/hovered, in Focus Attacks mode, or in What-If Mode.
+              if (!focusAttacksOnly && !whatIfMode && !isHighlighted) {
+                return null;
+              }
 
               let pt: { x: number; y: number };
               if (from.col === to.col) {
