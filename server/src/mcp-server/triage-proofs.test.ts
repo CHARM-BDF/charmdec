@@ -354,3 +354,135 @@ test("charmdec_submit_claims rejects stale, duplicate, and non-existent superses
     await cleanup();
   }
 });
+
+test("charmdec_record_promotion persists optional proof.negativeControls and rejects malformed guardrails", async () => {
+  const { store, client, cleanup } = await setupMcpTest();
+  try {
+    const ws = store.createWorkspace("Negative Controls Test");
+    store.recordEvidence(ws.id, {
+      toolClass: "observation",
+      status: "valid",
+      derivedFrom: [],
+      toolName: "medik__query",
+      args: {},
+      contentText: '{"ok":true}',
+    });
+    store.assertClaim(ws.id, {
+      claimedKind: "observed",
+      evidenceId: { tag: "present", id: 0 },
+      anchorVerified: true,
+      hasLocator: true,
+      premises: [],
+      statement: "Transdermal estradiol shows no excess VTE risk.",
+    });
+
+    // Backward-compatible: proof without negativeControls succeeds
+    const legacyRes = await client.callTool({
+      name: "charmdec_record_promotion",
+      arguments: {
+        workspaceId: ws.id,
+        branch: "main",
+        layerId: "layer-legacy",
+        entries: [
+          {
+            targetType: "claim",
+            targetId: "C1",
+            resourceIri: "urn:eigenius:test:concl_legacy",
+            verdict: "holds",
+            proof: {
+              proposition: "RouteSafeForVTE(Transdermal_E2)",
+              tree: {
+                kind: "claim",
+                claimId: 0,
+                label: "C1",
+              },
+            },
+          },
+        ],
+      },
+    });
+    assert.notEqual(legacyRes.isError, true);
+
+    // Invalid guardrail (rejected: false) must be rejected
+    const badRes = await client.callTool({
+      name: "charmdec_record_promotion",
+      arguments: {
+        workspaceId: ws.id,
+        branch: "main",
+        layerId: "layer-bad",
+        entries: [
+          {
+            targetType: "claim",
+            targetId: "C1",
+            resourceIri: "urn:eigenius:test:concl_bad",
+            verdict: "holds",
+            proof: {
+              proposition: "EligibleForHRT(Alice, Transdermal_E2)",
+              tree: { kind: "claim", claimId: 0, label: "C1" },
+              negativeControls: [
+                {
+                  id: "NEG1",
+                  label: "Should fail validation",
+                  attemptedClaim: "EligibleForHRT(Alice, Oral_CEE_MPA)",
+                  kernelError: "TermIllTyped",
+                  rejected: false,
+                },
+              ],
+            },
+          },
+        ],
+      },
+    });
+    assert.equal(badRes.isError, true);
+
+    // Valid negativeControls persist and round-trip cleanly
+    const goodRes = await client.callTool({
+      name: "charmdec_record_promotion",
+      arguments: {
+        workspaceId: ws.id,
+        branch: "main",
+        layerId: "layer-typed",
+        entries: [
+          {
+            targetType: "claim",
+            targetId: "C1",
+            resourceIri: "urn:eigenius:test:concl_typed",
+            verdict: "holds",
+            proof: {
+              proposition: "EligibleForHRT(Alice, Transdermal_E2)",
+              tree: { kind: "claim", claimId: 0, label: "C1" },
+              negativeControls: [
+                {
+                  id: "NEG1_Oral_Laundering",
+                  label: "Block oral route using transdermal VTE safety",
+                  attemptedClaim: "EligibleForHRT(Alice, Oral_CEE_MPA)",
+                  violation:
+                    "Cannot reuse transdermal estradiol VTE safety to approve oral CEE+MPA.",
+                  kernelRule: "TermIllTyped",
+                  kernelError:
+                    "RouteSafeForVTE(Transdermal_E2) ≠ RouteSafeForVTE(Oral_CEE_MPA)",
+                  rejected: true,
+                },
+              ],
+            },
+          },
+        ],
+      },
+    });
+    assert.notEqual(goodRes.isError, true);
+
+    const snap = store.getWorkspaceSnapshot(ws.id)!;
+    const typedPromo = snap.promotions.find(
+      p => p.resourceIri === "urn:eigenius:test:concl_typed"
+    );
+    assert.ok(typedPromo);
+    assert.equal(typedPromo.proof?.negativeControls?.length, 1);
+    assert.equal(
+      typedPromo.proof?.negativeControls?.[0].id,
+      "NEG1_Oral_Laundering"
+    );
+    assert.equal(typedPromo.proof?.negativeControls?.[0].rejected, true);
+  } finally {
+    await cleanup();
+  }
+});

@@ -490,7 +490,7 @@ export const CHARMDEC_MCP_TOOL_LIST = [
               proof: {
                 type: "object",
                 description:
-                  "Optional structured Eigenius ReasoningSentence / JustificationTerm proof tree ({ proposition, propositionIri, queryClass, verdictIri, sentenceLayerId, tree }).",
+                  "Optional structured Eigenius ReasoningSentence / JustificationTerm proof tree ({ proposition, propositionIri, queryClass, verdictIri, sentenceLayerId, tree, negativeControls?: [{ id, label, attemptedClaim, violation?, kernelRule?, kernelError, resourceIri?, rejected: true }] }).",
               },
             },
             required: ["targetType", "targetId", "resourceIri"],
@@ -1135,6 +1135,52 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
               return fail(`Invalid promotion targetType: ${String(entry.targetType)}`);
             }
 
+            let normalizedProof: import("../types.js").EigeniusProofSpec | undefined;
+            if (entry.proof && typeof entry.proof === "object") {
+              const rawProof = entry.proof as Record<string, unknown>;
+              if (rawProof.negativeControls !== undefined) {
+                if (!Array.isArray(rawProof.negativeControls)) {
+                  return fail("proof.negativeControls must be an array when provided.");
+                }
+                const sanitizedControls: import("../types.js").EigeniusNegativeControl[] = [];
+                for (let ncIdx = 0; ncIdx < rawProof.negativeControls.length; ncIdx++) {
+                  const rawNc = rawProof.negativeControls[ncIdx] as Record<string, unknown> | null;
+                  if (!rawNc || typeof rawNc !== "object") {
+                    return fail(`proof.negativeControls[${ncIdx}] must be an object.`);
+                  }
+                  if (rawNc.rejected !== true) {
+                    return fail(
+                      `proof.negativeControls[${ncIdx}] must have rejected: true (only kernel-rejected counterexamples may be recorded as guardrails).`
+                    );
+                  }
+                  const label = String(rawNc.label ?? "").trim();
+                  const attemptedClaim = String(rawNc.attemptedClaim ?? "").trim();
+                  const kernelError = String(rawNc.kernelError ?? "").trim();
+                  if (!label || !attemptedClaim || !kernelError) {
+                    return fail(
+                      `proof.negativeControls[${ncIdx}] requires non-empty label, attemptedClaim, and kernelError.`
+                    );
+                  }
+                  sanitizedControls.push({
+                    id: String(rawNc.id ?? "").trim() || `NEG${ncIdx + 1}`,
+                    label,
+                    attemptedClaim,
+                    violation: rawNc.violation ? String(rawNc.violation).trim() : undefined,
+                    kernelRule: rawNc.kernelRule ? String(rawNc.kernelRule).trim() : undefined,
+                    kernelError,
+                    resourceIri: rawNc.resourceIri ? String(rawNc.resourceIri).trim() : undefined,
+                    rejected: true,
+                  });
+                }
+                normalizedProof = {
+                  ...(rawProof as unknown as import("../types.js").EigeniusProofSpec),
+                  negativeControls: sanitizedControls,
+                };
+              } else {
+                normalizedProof = rawProof as unknown as import("../types.js").EigeniusProofSpec;
+              }
+            }
+
             validatedEntries.push({
               targetType,
               targetId: normalizedTargetId,
@@ -1142,10 +1188,7 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
               taskId: entry.taskId ? String(entry.taskId) : undefined,
               verdict: entry.verdict ? String(entry.verdict) : undefined,
               notes: entry.notes ? String(entry.notes) : undefined,
-              proof:
-                entry.proof && typeof entry.proof === "object"
-                  ? (entry.proof as import("../types.js").EigeniusProofSpec)
-                  : undefined,
+              proof: normalizedProof,
             });
           }
 

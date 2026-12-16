@@ -284,6 +284,17 @@ export type JustificationNode =
       resourceIri?: string;
     };
 
+export interface EigeniusNegativeControl {
+  id: string;
+  label: string;
+  attemptedClaim: string;
+  violation?: string;
+  kernelRule?: string;
+  kernelError: string;
+  resourceIri?: string;
+  rejected: true;
+}
+
 export interface EigeniusProofSpec {
   proposition?: string;
   propositionIri?: string;
@@ -291,6 +302,7 @@ export interface EigeniusProofSpec {
   verdictIri?: string;
   sentenceLayerId?: string;
   tree: JustificationNode;
+  negativeControls?: EigeniusNegativeControl[];
 }
 
 export interface EigeniusPromotionRecord {
