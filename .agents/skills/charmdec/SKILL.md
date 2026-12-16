@@ -165,6 +165,6 @@ dumping long walls of raw tool JSON into chat.
      with the returned `branch`, `layerId`, `resourceIri`s, `verdict`
      (`"loaded"` or `"holds"`), and structured `proof` (`{ proposition, tree,
      negativeControls }`). Including the kernel-rejected `negativeControls`
-     (`{ id, label, attemptedClaim, violation, kernelRule, kernelError,
-     rejected: true }`) surfaces a collapsible **Kernel-Rejected Guardrails**
-     panel directly in CharmDec's Proofs tab and Side Inspector.
+     (`{ id, label, attemptedClaim, violation, expected, supplied, significance,
+     kernelRule, kernelError, rejected: true }`) surfaces side-by-side **Rule
+     Boundary Tests** directly in CharmDec's Proofs tab and Side Inspector.

@@ -286,6 +286,12 @@ export interface EigeniusNegativeControl {
   label: string;
   attemptedClaim: string;
   violation?: string;
+  /** Human-readable expected predicate required by the rule */
+  expected?: string;
+  /** Human-readable predicate supplied by the mismatched evidence */
+  supplied?: string;
+  /** One-sentence explanation of why blocking this leap matters scientifically/clinically */
+  significance?: string;
   kernelRule?: string;
   kernelError: string;
   resourceIri?: string;

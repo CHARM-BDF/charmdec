@@ -1077,6 +1077,7 @@ export default function ProofsTab() {
                 promo.proof.negativeControls.length > 0 && (
                   <KernelGuardrailsPanel
                     controls={promo.proof.negativeControls}
+                    approvedProposition={promo.proof.proposition}
                   />
                 )}
             </section>

@@ -1166,6 +1166,11 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
                     label,
                     attemptedClaim,
                     violation: rawNc.violation ? String(rawNc.violation).trim() : undefined,
+                    expected: rawNc.expected ? String(rawNc.expected).trim() : undefined,
+                    supplied: rawNc.supplied ? String(rawNc.supplied).trim() : undefined,
+                    significance: rawNc.significance
+                      ? String(rawNc.significance).trim()
+                      : undefined,
                     kernelRule: rawNc.kernelRule ? String(rawNc.kernelRule).trim() : undefined,
                     kernelError,
                     resourceIri: rawNc.resourceIri ? String(rawNc.resourceIri).trim() : undefined,

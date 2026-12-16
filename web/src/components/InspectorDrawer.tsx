@@ -743,6 +743,7 @@ export default function InspectorDrawer() {
                 promo.proof.negativeControls.length > 0 && (
                   <KernelGuardrailsPanel
                     controls={promo.proof.negativeControls}
+                    approvedProposition={promo.proof.proposition}
                     compact
                   />
                 )}
