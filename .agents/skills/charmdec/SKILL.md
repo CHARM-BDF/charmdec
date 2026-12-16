@@ -130,9 +130,10 @@ dumping long walls of raw tool JSON into chat.
      updated Canvas views rather than repeating full tables verbatim.
 
 6. **Programmatic Promotion to Eigenius (When Eigenius MCP Is Connected)**
-   - **Check the target kernel's ontology first:** Call `eigenius_get_schema` on
+   - **Check the target kernel's ontology first:** Call `eigenius_inspect` on
+     `urn:eigenius:justification:Grounds` (or `eigenius_get_schema` on
      `urn:eigenius:prov:ObservationTrace` vs
-     `urn:eigenius:reflection:ObservedResource` and pass the matching
+     `urn:eigenius:reflection:ObservedResource`) and pass the matching
      `ontologyMode` (`"prov"` for D89 `prov` + `justification` kernels, or
      `"reflection"` for legacy reflection kernels) to
      `charmdec_prepare_promotion`.
@@ -142,16 +143,28 @@ dumping long walls of raw tool JSON into chat.
        `reference` ontologies (load via `eigenius_load`), and
      - `formalizationDocument` (submit via `eigenius_formalize_document` to
        lift claims into kernel-checked `eigentt:proposition` terms).
-   - **Formalizing `marked` synthesis claims (D89 `justification` kernels):**
-     Commit domain classes/axioms plus `justification:Declaration` bridge rules
-     (with `prov:DeclarationTrace`s in an ancestor layer and empty
-     `"Term-Pi-name": ""` for non-dependent arrows `A -> B`), then commit
-     `justification:Conclusion`s carrying `justification:grounds_judgement`
-     (`eigentt:Judgement-holds` under `urn:eigenius:eigentt:logic_kernel` with
-     2-explicit-argument `Grounds.app` over chain-admitted `declared` /
-     `observed` witnesses).
-   - Once Eigenius commits a layer (or completes a formalization/verification
-     task), call `charmdec_record_promotion` with the returned `branch`,
-     `layerId`, `resourceIri`s from `manifest`, and `verdict` (`"loaded"` or
-     `"holds"` with optional `proof` tree) so promoted nodes light up with an
-     `Eigenius` / `Verified` badge on the Evidence Graph.
+   - **Formalizing `marked` synthesis claims with real typed rules (D89 `justification` kernels):**
+     - **Avoid opaque `prop_C#` receipt-stamping.** Instead of flat nullary
+       booleans, model the domain's real scope boundaries as `core:Class` types
+       (e.g., `Patient`, `DeliveryRoute`, `TimingWindow`, `Mechanism`),
+       parameterized predicates (`eigentt:Axiom` over those classes), and
+       **universally quantified `∀` rules** (`Term-Pi` with named binders, plus
+       empty `"Term-Pi-name": ""` for non-dependent arrows `A -> B`), anchored
+       to CharmDec claims via `prov:had_primary_source` + `prov:DeclarationTrace`.
+     - Instantiate universal rules for concrete cases in
+       `justification:Conclusion`s using `Grounds.instantiate(val, forallG)`
+       and `Grounds.app(fnG, argG)` under `urn:eigenius:eigentt:logic_kernel`.
+     - **Always test ≥1 negative control (`policy: "reject"`):** Before
+       committing final conclusions, attempt at least one clinically or
+       scientifically illegal leap (e.g., substituting an unsafe route,
+       out-of-scope cohort, or contraindicated patient) with
+       `eigenius_load(autoCommit: true, policy: "reject")`. Confirm the NbE
+       kernel rejects it with `TermIllTyped` (leaving the branch untouched) so
+       you have proof the rule genuinely enforces its boundary.
+   - Once Eigenius commits the verified layer, call `charmdec_record_promotion`
+     with the returned `branch`, `layerId`, `resourceIri`s, `verdict`
+     (`"loaded"` or `"holds"`), and structured `proof` (`{ proposition, tree,
+     negativeControls }`). Including the kernel-rejected `negativeControls`
+     (`{ id, label, attemptedClaim, violation, expected, supplied, significance,
+     kernelRule, kernelError, rejected: true }`) surfaces side-by-side **Rule
+     Boundary Tests** directly in CharmDec's Proofs tab and Side Inspector.

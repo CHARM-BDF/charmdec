@@ -18,6 +18,7 @@ import {
 } from "../../lib/proof-ui.ts";
 import { simulateRetractions, type WhatIfSimulation } from "../../lib/whatif.ts";
 import DisputeTreeSection, { computeDisputeTreeRoots } from "./DisputeTree.tsx";
+import KernelGuardrailsPanel from "./KernelGuardrailsPanel.tsx";
 import type {
   EigeniusPromotionRecord,
   HydratedAttack,
@@ -995,10 +996,22 @@ export default function ProofsTab() {
             >
               {/* Quiet figure label */}
               <div className="flex items-center justify-between gap-4 mb-6 text-[11px] text-zinc-400">
-                <span className="font-mono uppercase tracking-wider">
-                  Derivation {root.label}
-                  {verified ? " · Eigenius Kernel" : " · CharmDec Ledger"}
-                </span>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-mono uppercase tracking-wider">
+                    Derivation {root.label}
+                    {verified ? " · Eigenius Kernel" : " · CharmDec Ledger"}
+                  </span>
+                  {promo?.proof?.negativeControls &&
+                    promo.proof.negativeControls.length > 0 && (
+                      <span
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/80"
+                        title="Illegal leaps tested and rejected by the Eigenius typechecker"
+                      >
+                        {promo.proof.negativeControls.length} guardrail
+                        {promo.proof.negativeControls.length === 1 ? "" : "s"} tested
+                      </span>
+                    )}
+                </div>
                 {promo && (
                   <button
                     type="button"
@@ -1059,6 +1072,14 @@ export default function ProofsTab() {
                   </span>
                 )}
               </div>
+
+              {promo?.proof?.negativeControls &&
+                promo.proof.negativeControls.length > 0 && (
+                  <KernelGuardrailsPanel
+                    controls={promo.proof.negativeControls}
+                    approvedProposition={promo.proof.proposition}
+                  />
+                )}
             </section>
           );
         })}

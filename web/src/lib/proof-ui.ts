@@ -294,8 +294,15 @@ export function buildBestPromoByClaimId(
     if (!Number.isFinite(cid)) continue;
     const prev = map.get(cid);
     const score = (r: EigeniusPromotionRecord) =>
-      (r.proof ? 4 : 0) + (isVerified(r.verdict) ? 2 : 0) + 1;
-    if (!prev || score(p) > score(prev)) map.set(cid, p);
+      (r.proof ? 8 : 0) +
+      (r.proof?.negativeControls && r.proof.negativeControls.length > 0 ? 4 : 0) +
+      (isVerified(r.verdict) ? 2 : 0) +
+      1;
+    const isBetter =
+      !prev ||
+      score(p) > score(prev) ||
+      (score(p) === score(prev) && (p.createdAt || "") > (prev.createdAt || ""));
+    if (isBetter) map.set(cid, p);
   }
   return map;
 }

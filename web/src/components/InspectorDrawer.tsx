@@ -56,6 +56,7 @@ import {
 } from "../lib/proof-ui.ts";
 import AnnotationBar from "./workbench/AnnotationBar.tsx";
 import WhatIfImpactList from "./WhatIfImpactList.tsx";
+import KernelGuardrailsPanel from "./workbench/KernelGuardrailsPanel.tsx";
 import { simulateRetractions } from "../lib/whatif.ts";
 import type {
   AttackKind,
@@ -737,6 +738,15 @@ export default function InspectorDrawer() {
                   {promo.notes}
                 </p>
               )}
+
+              {promo.proof?.negativeControls &&
+                promo.proof.negativeControls.length > 0 && (
+                  <KernelGuardrailsPanel
+                    controls={promo.proof.negativeControls}
+                    approvedProposition={promo.proof.proposition}
+                    compact
+                  />
+                )}
 
               {promo.proof?.tree && (
                 <div>

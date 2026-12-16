@@ -281,6 +281,23 @@ export type JustificationNode =
       resourceIri?: string;
     };
 
+export interface EigeniusNegativeControl {
+  id: string;
+  label: string;
+  attemptedClaim: string;
+  violation?: string;
+  /** Human-readable expected predicate required by the rule */
+  expected?: string;
+  /** Human-readable predicate supplied by the mismatched evidence */
+  supplied?: string;
+  /** One-sentence explanation of why blocking this leap matters scientifically/clinically */
+  significance?: string;
+  kernelRule?: string;
+  kernelError: string;
+  resourceIri?: string;
+  rejected: true;
+}
+
 export interface EigeniusProofSpec {
   proposition?: string;
   propositionIri?: string;
@@ -288,6 +305,7 @@ export interface EigeniusProofSpec {
   verdictIri?: string;
   sentenceLayerId?: string;
   tree: JustificationNode;
+  negativeControls?: EigeniusNegativeControl[];
 }
 
 export interface EigeniusPromotionRecord {
