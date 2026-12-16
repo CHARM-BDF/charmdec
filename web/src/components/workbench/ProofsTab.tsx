@@ -773,8 +773,10 @@ export default function ProofsTab() {
   const [hoveredByRoot, setHoveredByRoot] = useState<Record<number, number | null>>(
     {}
   );
-  const [showUnlinked, setShowUnlinked] = useState(false);
-  const [proofView, setProofView] = useState<"all" | "disputes" | "derivations">("all");
+  const showUnlinked = useWorkspaceStore(s => s.proofsShowUnlinked);
+  const setShowUnlinked = useWorkspaceStore(s => s.setProofsShowUnlinked);
+  const proofView = useWorkspaceStore(s => s.proofsView);
+  const setProofView = useWorkspaceStore(s => s.setProofsView);
 
   const sim = useMemo(
     () =>
@@ -1090,7 +1092,7 @@ export default function ProofsTab() {
           <div className="pt-6 border-t border-zinc-200/70 dark:border-zinc-800/70">
             <button
               type="button"
-              onClick={() => setShowUnlinked(v => !v)}
+              onClick={() => setShowUnlinked(!showUnlinked)}
               className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
             >
               {showUnlinked ? <ChevronDown size={13} /> : <ChevronRight size={13} />}

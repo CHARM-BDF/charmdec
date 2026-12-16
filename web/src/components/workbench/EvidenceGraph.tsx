@@ -180,11 +180,16 @@ export default function EvidenceGraph() {
   const closeInspector = useWorkspaceStore(s => s.closeInspector);
   const setWorkbenchTab = useWorkspaceStore(s => s.setWorkbenchTab);
 
-  const [showFailedEv, setShowFailedEv] = useState(false);
-  const [showViewsCol, setShowViewsCol] = useState(true);
-  const [showEigeniusCol, setShowEigeniusCol] = useState(true);
-  const [showAttacks, setShowAttacks] = useState(true);
-  const [focusAttacksOnly, setFocusAttacksOnly] = useState(false);
+  const showFailedEv = useWorkspaceStore(s => s.graphShowFailedEv);
+  const setShowFailedEv = useWorkspaceStore(s => s.setGraphShowFailedEv);
+  const showViewsCol = useWorkspaceStore(s => s.graphShowViewsCol);
+  const setShowViewsCol = useWorkspaceStore(s => s.setGraphShowViewsCol);
+  const showEigeniusCol = useWorkspaceStore(s => s.graphShowEigeniusCol);
+  const setShowEigeniusCol = useWorkspaceStore(s => s.setGraphShowEigeniusCol);
+  const showAttacks = useWorkspaceStore(s => s.graphShowAttacks);
+  const setShowAttacks = useWorkspaceStore(s => s.setGraphShowAttacks);
+  const focusAttacksOnly = useWorkspaceStore(s => s.graphFocusAttacksOnly);
+  const setFocusAttacksOnly = useWorkspaceStore(s => s.setGraphFocusAttacksOnly);
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const [hoveredAttackId, setHoveredAttackId] = useState<number | null>(null);
 
@@ -981,7 +986,7 @@ export default function EvidenceGraph() {
         {failedOrEmptyCount > 0 && validEvidenceCount > 0 && (
           <button
             type="button"
-            onClick={() => setShowFailedEv(v => !v)}
+            onClick={() => setShowFailedEv(!showFailedEv)}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border shadow-sm backdrop-blur transition-colors ${
               showFailedEv
                 ? "bg-amber-50/95 border-amber-300 text-amber-800 dark:bg-amber-950/80 dark:border-amber-800 dark:text-amber-300"
@@ -999,12 +1004,7 @@ export default function EvidenceGraph() {
           <>
             <button
               type="button"
-              onClick={() => {
-                setShowAttacks(v => {
-                  if (v) setFocusAttacksOnly(false);
-                  return !v;
-                });
-              }}
+              onClick={() => setShowAttacks(!showAttacks)}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border shadow-sm backdrop-blur transition-colors ${
                 showAttacks
                   ? "bg-rose-50/95 border-rose-300 text-rose-800 dark:bg-rose-950/80 dark:border-rose-800 dark:text-rose-300"
@@ -1019,7 +1019,7 @@ export default function EvidenceGraph() {
             {showAttacks && (
               <button
                 type="button"
-                onClick={() => setFocusAttacksOnly(v => !v)}
+                onClick={() => setFocusAttacksOnly(!focusAttacksOnly)}
                 title="Highlight dialectical rebuts & undercuts arcs and dim other edges"
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border shadow-sm backdrop-blur transition-colors ${
                   focusAttacksOnly
@@ -1036,7 +1036,7 @@ export default function EvidenceGraph() {
         {snapshot.views.length > 0 && (
           <button
             type="button"
-            onClick={() => setShowViewsCol(v => !v)}
+            onClick={() => setShowViewsCol(!showViewsCol)}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border shadow-sm backdrop-blur transition-colors ${
               showViewsCol
                 ? "bg-indigo-50/95 border-indigo-200 text-indigo-700 dark:bg-indigo-950/80 dark:border-indigo-800 dark:text-indigo-300"
@@ -1051,7 +1051,7 @@ export default function EvidenceGraph() {
         {eigeniusLayers.length > 0 && (
           <button
             type="button"
-            onClick={() => setShowEigeniusCol(v => !v)}
+            onClick={() => setShowEigeniusCol(!showEigeniusCol)}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border shadow-sm backdrop-blur transition-colors ${
               showEigeniusCol
                 ? "bg-violet-50/95 border-violet-300 text-violet-800 dark:bg-violet-950/80 dark:border-violet-800 dark:text-violet-300"
