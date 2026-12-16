@@ -9,6 +9,7 @@ import { useWorkspaceStore } from "./stores/workspaceStore.ts";
 export default function App() {
   const bootstrap = useWorkspaceStore(s => s.bootstrap);
   const disconnectLiveEvents = useWorkspaceStore(s => s.disconnectLiveEvents);
+  const applyLocationHash = useWorkspaceStore(s => s.applyLocationHash);
   const theme = useWorkspaceStore(s => s.settings?.theme ?? "system");
   const sidebarOpen = useWorkspaceStore(s => s.sidebarOpen);
   const setSidebarOpen = useWorkspaceStore(s => s.setSidebarOpen);
@@ -21,6 +22,14 @@ export default function App() {
       disconnectLiveEvents();
     };
   }, [bootstrap, disconnectLiveEvents]);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      void applyLocationHash();
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, [applyLocationHash]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

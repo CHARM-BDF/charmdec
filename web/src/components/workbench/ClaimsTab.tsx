@@ -1,4 +1,3 @@
-import { useState } from "react";
 import {
   CheckCircle2,
   Sparkles,
@@ -59,8 +58,10 @@ export default function ClaimsTab() {
   const retractClaim = useWorkspaceStore(s => s.retractClaim);
   const setRepairMode = useWorkspaceStore(s => s.setRepairMode);
 
-  const [kindFilter, setKindFilter] = useState<ClaimKind | "all">("all");
-  const [statusFilter, setStatusFilter] = useState<ClaimStatus | "all">("all");
+  const kindFilter = useWorkspaceStore(s => s.claimsKindFilter);
+  const setKindFilter = useWorkspaceStore(s => s.setClaimsKindFilter);
+  const statusFilter = useWorkspaceStore(s => s.claimsStatusFilter);
+  const setStatusFilter = useWorkspaceStore(s => s.setClaimsStatusFilter);
 
   if (!snapshot) return null;
 

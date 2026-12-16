@@ -14,6 +14,8 @@ import type {
   AttackKind,
   CanvasViewKind,
   CanvasViewSpec,
+  ClaimKind,
+  ClaimStatus,
   InspectorTarget,
   McpServerStatus,
   MessageToolCallRecord,
@@ -27,6 +29,15 @@ import type {
   WorkspaceSnapshot,
 } from "../types.ts";
 import type { HypotheticalUndercut } from "../lib/whatif.ts";
+import {
+  DEFAULT_SHAREABLE_VIEW_STATE,
+  buildShareUrl,
+  decodeHashToState,
+  encodeStateToHash,
+  reconcileStateWithSnapshot,
+  type ProofsViewFilter,
+  type ShareableViewState,
+} from "../lib/url-state.ts";
 
 const SSE_KEY = "__charmdecEventSource" as const;
 const SSE_TIMER_KEY = "__charmdecSseTimer" as const;
@@ -69,6 +80,50 @@ if (viteHot) {
 
 let bootstrapPromise: Promise<void> | null = null;
 let refreshTimer: number | null = null;
+let urlSyncReady = false;
+let lastSyncedHash: string | null = null;
+
+function extractShareableState(state: AppState): ShareableViewState {
+  return {
+    activeWorkspaceId: state.activeWorkspaceId,
+    workbenchTab: state.workbenchTab,
+    inspectorTarget: state.inspectorTarget,
+    whatIfEvidenceIds: state.whatIfEvidenceIds,
+    whatIfClaimIds: state.whatIfClaimIds,
+    whatIfAttackIds: state.whatIfAttackIds,
+    whatIfUndercuts: state.whatIfUndercuts,
+    whatIfMode: state.whatIfMode,
+    chatDrawerOpen: state.chatDrawerOpen,
+    showSuperseded: state.showSuperseded,
+    canvasActiveViewId: state.canvasActiveViewId,
+    proofsView: state.proofsView,
+    proofsShowUnlinked: state.proofsShowUnlinked,
+    claimsKindFilter: state.claimsKindFilter,
+    claimsStatusFilter: state.claimsStatusFilter,
+    evidenceShowNonValid: state.evidenceShowNonValid,
+    graphShowFailedEv: state.graphShowFailedEv,
+    graphShowViewsCol: state.graphShowViewsCol,
+    graphShowEigeniusCol: state.graphShowEigeniusCol,
+    graphShowAttacks: state.graphShowAttacks,
+    graphFocusAttacksOnly: state.graphFocusAttacksOnly,
+  };
+}
+
+function syncBrowserHash(state: AppState): string {
+  const nextHash = encodeStateToHash(extractShareableState(state));
+  if (typeof window === "undefined" || !nextHash) return nextHash;
+  if (window.location.hash !== nextHash) {
+    lastSyncedHash = nextHash;
+    window.history.replaceState(
+      null,
+      "",
+      `${window.location.pathname}${window.location.search}${nextHash}`
+    );
+  } else {
+    lastSyncedHash = nextHash;
+  }
+  return nextHash;
+}
 
 interface AppState {
   workspaces: Workspace[];
@@ -104,6 +159,20 @@ interface AppState {
   whatIfMode: boolean;
   showSuperseded: boolean;
   settingsOpen: boolean;
+
+  // Per-tab view filters (shareable via URL hash)
+  canvasActiveViewId: string;
+  proofsView: ProofsViewFilter;
+  proofsShowUnlinked: boolean;
+  claimsKindFilter: ClaimKind | "all";
+  claimsStatusFilter: ClaimStatus | "all";
+  evidenceShowNonValid: boolean;
+  graphShowFailedEv: boolean;
+  graphShowViewsCol: boolean;
+  graphShowEigeniusCol: boolean;
+  graphShowAttacks: boolean;
+  graphFocusAttacksOnly: boolean;
+  shareNotice: string | null;
 
   // Settings & MCP
   settings: Settings | null;
@@ -188,6 +257,24 @@ interface AppState {
   setShowSuperseded: (show: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
 
+  // Per-tab view filter actions
+  setCanvasActiveViewId: (viewId: string) => void;
+  setProofsView: (view: ProofsViewFilter) => void;
+  setProofsShowUnlinked: (show: boolean) => void;
+  setClaimsKindFilter: (kind: ClaimKind | "all") => void;
+  setClaimsStatusFilter: (status: ClaimStatus | "all") => void;
+  setEvidenceShowNonValid: (show: boolean) => void;
+  setGraphShowFailedEv: (show: boolean) => void;
+  setGraphShowViewsCol: (show: boolean) => void;
+  setGraphShowEigeniusCol: (show: boolean) => void;
+  setGraphShowAttacks: (show: boolean) => void;
+  setGraphFocusAttacksOnly: (focus: boolean) => void;
+  dismissShareNotice: () => void;
+
+  // Shareable URL hash sync
+  applyLocationHash: () => Promise<void>;
+  getShareUrl: () => string;
+
   saveSettings: (patch: Partial<Settings>) => Promise<void>;
   refreshMcp: () => Promise<void>;
   reconnectMcp: () => Promise<void>;
@@ -227,6 +314,19 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
   whatIfMode: false,
   showSuperseded: false,
   settingsOpen: false,
+
+  canvasActiveViewId: DEFAULT_SHAREABLE_VIEW_STATE.canvasActiveViewId,
+  proofsView: DEFAULT_SHAREABLE_VIEW_STATE.proofsView,
+  proofsShowUnlinked: DEFAULT_SHAREABLE_VIEW_STATE.proofsShowUnlinked,
+  claimsKindFilter: DEFAULT_SHAREABLE_VIEW_STATE.claimsKindFilter,
+  claimsStatusFilter: DEFAULT_SHAREABLE_VIEW_STATE.claimsStatusFilter,
+  evidenceShowNonValid: DEFAULT_SHAREABLE_VIEW_STATE.evidenceShowNonValid,
+  graphShowFailedEv: DEFAULT_SHAREABLE_VIEW_STATE.graphShowFailedEv,
+  graphShowViewsCol: DEFAULT_SHAREABLE_VIEW_STATE.graphShowViewsCol,
+  graphShowEigeniusCol: DEFAULT_SHAREABLE_VIEW_STATE.graphShowEigeniusCol,
+  graphShowAttacks: DEFAULT_SHAREABLE_VIEW_STATE.graphShowAttacks,
+  graphFocusAttacksOnly: DEFAULT_SHAREABLE_VIEW_STATE.graphFocusAttacksOnly,
+  shareNotice: null,
 
   settings: null,
   models: {
@@ -327,6 +427,10 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
 
     bootstrapPromise = (async () => {
       try {
+        const initialHash =
+          typeof window !== "undefined" ? window.location.hash : "";
+        const parsedHash = decodeHashToState(initialHash);
+
         const [settings, models, mcpRes, workspaces] = await Promise.all([
           apiGet<Settings>("/settings"),
           apiGet<Record<ProviderName, string[]>>("/models"),
@@ -340,11 +444,54 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
           workspaces,
         });
 
-        if (workspaces.length > 0) {
+        let workspaceMissingNotice: string | null = null;
+        let targetWorkspaceId: string | null = null;
+        let applyParsedState = false;
+
+        if (parsedHash?.workspaceId) {
+          if (workspaces.some(w => w.id === parsedHash.workspaceId)) {
+            targetWorkspaceId = parsedHash.workspaceId;
+            applyParsedState = true;
+          } else {
+            workspaceMissingNotice =
+              "Shared workspace was not found — opened the latest workspace instead.";
+          }
+        } else if (parsedHash) {
+          applyParsedState = true;
+        }
+
+        if (targetWorkspaceId) {
+          await get().selectWorkspace(targetWorkspaceId);
+        } else if (workspaces.length > 0) {
           await get().selectWorkspace(workspaces[0].id);
         } else {
           await get().createWorkspace("New Investigation");
         }
+
+        const loadedSnapshot = get().snapshot;
+        if (applyParsedState && parsedHash && loadedSnapshot) {
+          const reconciled = reconcileStateWithSnapshot(
+            parsedHash.state,
+            loadedSnapshot
+          );
+          set({
+            ...reconciled.state,
+            selectedClaimId: reconciled.selectedClaimId,
+            selectedEvidenceId: reconciled.selectedEvidenceId,
+            highlightSpan: reconciled.highlightSpan,
+            inspectorHistory: [],
+            impactHighlightClaimIds: [],
+            shareNotice:
+              reconciled.warnings.length > 0
+                ? reconciled.warnings.join(" ")
+                : null,
+          });
+        } else if (workspaceMissingNotice) {
+          set({ shareNotice: workspaceMissingNotice });
+        }
+
+        urlSyncReady = true;
+        syncBrowserHash(get());
 
         get().connectLiveEvents();
       } catch (err) {
@@ -385,6 +532,8 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
       whatIfAttackIds: [],
       whatIfUndercuts: [],
       whatIfMode: false,
+      canvasActiveViewId: "all",
+      shareNotice: null,
       error: null,
     });
   },
@@ -413,6 +562,8 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
         whatIfAttackIds: [],
         whatIfUndercuts: [],
         whatIfMode: false,
+        canvasActiveViewId: "all",
+        shareNotice: null,
         error: null,
       });
     } catch (err) {
@@ -873,6 +1024,95 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
   setShowSuperseded: show => set({ showSuperseded: show }),
   setSettingsOpen: open => set({ settingsOpen: open }),
 
+  setCanvasActiveViewId: viewId => set({ canvasActiveViewId: viewId }),
+  setProofsView: view => set({ proofsView: view }),
+  setProofsShowUnlinked: show => set({ proofsShowUnlinked: show }),
+  setClaimsKindFilter: kind => set({ claimsKindFilter: kind }),
+  setClaimsStatusFilter: status => set({ claimsStatusFilter: status }),
+  setEvidenceShowNonValid: show => set({ evidenceShowNonValid: show }),
+  setGraphShowFailedEv: show => set({ graphShowFailedEv: show }),
+  setGraphShowViewsCol: show => set({ graphShowViewsCol: show }),
+  setGraphShowEigeniusCol: show => set({ graphShowEigeniusCol: show }),
+  setGraphShowAttacks: show =>
+    set(s => ({
+      graphShowAttacks: show,
+      graphFocusAttacksOnly: show ? s.graphFocusAttacksOnly : false,
+    })),
+  setGraphFocusAttacksOnly: focus =>
+    set(s => ({
+      graphFocusAttacksOnly: s.graphShowAttacks ? focus : false,
+    })),
+  dismissShareNotice: () => set({ shareNotice: null }),
+
+  applyLocationHash: async () => {
+    if (!urlSyncReady || typeof window === "undefined") return;
+    const rawHash = window.location.hash;
+    if (rawHash === lastSyncedHash) return;
+    const parsed = decodeHashToState(rawHash);
+    if (!parsed) return;
+
+    const currentWorkspaceId = get().activeWorkspaceId;
+    if (parsed.workspaceId && parsed.workspaceId !== currentWorkspaceId) {
+      try {
+        const snapshot = await apiGet<WorkspaceSnapshot>(
+          `/workspaces/${parsed.workspaceId}`
+        );
+        const reconciled = reconcileStateWithSnapshot(parsed.state, snapshot);
+        set({
+          activeWorkspaceId: parsed.workspaceId,
+          snapshot,
+          ...reconciled.state,
+          selectedClaimId: reconciled.selectedClaimId,
+          selectedEvidenceId: reconciled.selectedEvidenceId,
+          highlightSpan: reconciled.highlightSpan,
+          inspectorHistory: [],
+          impactHighlightClaimIds: [],
+          shareNotice:
+            reconciled.warnings.length > 0
+              ? reconciled.warnings.join(" ")
+              : null,
+          error: null,
+        });
+        syncBrowserHash(get());
+        if (!get().workspaces.some(w => w.id === parsed.workspaceId)) {
+          void get().loadWorkspaces();
+        }
+      } catch {
+        set({
+          shareNotice: "Shared workspace was not found.",
+        });
+        syncBrowserHash(get());
+      }
+      return;
+    }
+
+    const snap = get().snapshot;
+    if (!snap) return;
+    const reconciled = reconcileStateWithSnapshot(parsed.state, snap);
+    set({
+      ...reconciled.state,
+      selectedClaimId: reconciled.selectedClaimId,
+      selectedEvidenceId: reconciled.selectedEvidenceId,
+      highlightSpan: reconciled.highlightSpan,
+      inspectorHistory: [],
+      impactHighlightClaimIds: [],
+      shareNotice:
+        reconciled.warnings.length > 0 ? reconciled.warnings.join(" ") : null,
+    });
+    syncBrowserHash(get());
+  },
+
+  getShareUrl: () => {
+    const state = get();
+    if (urlSyncReady) {
+      syncBrowserHash(state);
+    }
+    if (typeof window === "undefined") {
+      return encodeStateToHash(extractShareableState(state));
+    }
+    return buildShareUrl(extractShareableState(state), window.location);
+  },
+
   saveSettings: async patch => {
     const cur = get().settings;
     const updated = await apiPut<Settings>("/settings", {
@@ -892,3 +1132,10 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
     set({ mcpServers: res.servers });
   },
 }));
+
+if (typeof window !== "undefined") {
+  useWorkspaceStore.subscribe(state => {
+    if (!urlSyncReady) return;
+    syncBrowserHash(state);
+  });
+}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   GitBranch,
   BookOpen,
@@ -11,6 +11,7 @@ import {
   PanelRightClose,
   Pencil,
   Check,
+  Share2,
   Layers,
   Sigma,
   FlaskConical,
@@ -55,8 +56,60 @@ export default function WorkbenchPane() {
   const focusEvidence = useWorkspaceStore(s => s.focusEvidence);
   const inspectEigeniusLayer = useWorkspaceStore(s => s.inspectEigeniusLayer);
   const setImpactHighlight = useWorkspaceStore(s => s.setImpactHighlight);
+  const getShareUrl = useWorkspaceStore(s => s.getShareUrl);
+  const shareNotice = useWorkspaceStore(s => s.shareNotice);
+  const dismissShareNotice = useWorkspaceStore(s => s.dismissShareNotice);
 
   const [whatIfExpanded, setWhatIfExpanded] = useState(true);
+  const [shareCopied, setShareCopied] = useState(false);
+  const shareTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (shareTimerRef.current !== null) {
+        window.clearTimeout(shareTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyShareLink = async () => {
+    const url = getShareUrl();
+    if (!url) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = url;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      setShareCopied(true);
+      if (shareTimerRef.current !== null) {
+        window.clearTimeout(shareTimerRef.current);
+      }
+      shareTimerRef.current = window.setTimeout(() => {
+        setShareCopied(false);
+        shareTimerRef.current = null;
+      }, 1800);
+    }
+  };
 
   const whatIfSim = useMemo(
     () =>
@@ -414,21 +467,59 @@ export default function WorkbenchPane() {
           })}
         </nav>
 
-        {/* Right: Quiet Chat Drawer Toggle */}
-        <button
-          type="button"
-          onClick={() => setChatDrawerOpen(!chatDrawerOpen)}
-          title={chatDrawerOpen ? "Hide built-in chat" : "Open built-in chat"}
-          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors flex-shrink-0 ${
-            chatDrawerOpen
-              ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
-              : "border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800"
-          }`}
-        >
-          {chatDrawerOpen ? <PanelRightClose size={13} /> : <MessageSquare size={13} />}
-          <span className="hidden md:inline">Chat</span>
-        </button>
+        {/* Right: Share Current View + Quiet Chat Drawer Toggle */}
+        <div className="flex items-center gap-1.5 flex-shrink-0">
+          <button
+            type="button"
+            onClick={handleCopyShareLink}
+            disabled={!snapshot}
+            title={
+              shareCopied
+                ? "Link copied to clipboard"
+                : "Copy direct link to this exact view"
+            }
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+              shareCopied
+                ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
+                : "border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800"
+            }`}
+          >
+            {shareCopied ? <Check size={13} /> : <Share2 size={13} />}
+            <span className="hidden md:inline">
+              {shareCopied ? "Copied" : "Share"}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setChatDrawerOpen(!chatDrawerOpen)}
+            title={chatDrawerOpen ? "Hide built-in chat" : "Open built-in chat"}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors flex-shrink-0 ${
+              chatDrawerOpen
+                ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
+                : "border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800"
+            }`}
+          >
+            {chatDrawerOpen ? <PanelRightClose size={13} /> : <MessageSquare size={13} />}
+            <span className="hidden md:inline">Chat</span>
+          </button>
+        </div>
       </header>
+
+      {/* Quiet notice when a shared link references a removed workspace/item */}
+      {shareNotice && (
+        <div className="px-4 py-1.5 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-100/80 dark:bg-zinc-900/80 text-[11px] text-zinc-600 dark:text-zinc-300 flex items-center justify-between gap-2">
+          <span>{shareNotice}</span>
+          <button
+            type="button"
+            onClick={dismissShareNotice}
+            title="Dismiss notice"
+            className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
 
       {/* Non-destructive Bidirectional What-If Simulation Strip */}
       {whatIfSim?.isActive && (() => {

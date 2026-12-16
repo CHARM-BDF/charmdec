@@ -29,7 +29,8 @@ export default function EvidenceTab() {
   const whatIfEvidenceIds = useWorkspaceStore(s => s.whatIfEvidenceIds);
   const toggleWhatIfEvidence = useWorkspaceStore(s => s.toggleWhatIfEvidence);
 
-  const [showNonValid, setShowNonValid] = useState(false);
+  const showNonValid = useWorkspaceStore(s => s.evidenceShowNonValid);
+  const setShowNonValid = useWorkspaceStore(s => s.setEvidenceShowNonValid);
   const [confirmRetract, setConfirmRetract] = useState(false);
 
   const markRef = useRef<HTMLElement>(null);
@@ -106,7 +107,7 @@ export default function EvidenceTab() {
         {nonValidCount > 0 && validCount > 0 && (
           <button
             type="button"
-            onClick={() => setShowNonValid(v => !v)}
+            onClick={() => setShowNonValid(!showNonValid)}
             title="Show or hide error, empty, and retracted evidence records"
             className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium flex-shrink-0 border transition-colors ${
               showNonValid

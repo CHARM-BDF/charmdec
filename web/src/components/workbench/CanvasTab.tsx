@@ -727,8 +727,9 @@ export default function CanvasTab() {
   const deleteAnnotation = useWorkspaceStore(s => s.deleteAnnotation);
   const setWorkbenchTab = useWorkspaceStore(s => s.setWorkbenchTab);
   const setChatDrawerOpen = useWorkspaceStore(s => s.setChatDrawerOpen);
+  const activeViewId = useWorkspaceStore(s => s.canvasActiveViewId);
+  const setActiveViewId = useWorkspaceStore(s => s.setCanvasActiveViewId);
 
-  const [activeViewId, setActiveViewId] = useState<string>("all");
   const [openFeedbackViewIds, setOpenFeedbackViewIds] = useState<Record<string, boolean>>({});
   const [workspaceNotesOpen, setWorkspaceNotesOpen] = useState(false);
 
