@@ -26,6 +26,11 @@ import type {
   AnchorSpec,
   CanvasViewKind,
   CanvasViewSpec,
+  PaperHighlightSpec,
+  PaperMarginNoteSpec,
+  PaperNoteKind,
+  PaperSectionSpec,
+  PaperViewSpec,
   ClaimKind,
   EvidenceStatus,
   OptId,
@@ -136,6 +141,162 @@ function normalizeViewSpec(kind: CanvasViewKind, spec: unknown): CanvasViewSpec 
         })
       : undefined;
     return { sections, ...(gaps ? { gaps } : {}) };
+  }
+  if (kind === "paper") {
+    const rawCit =
+      s.citation && typeof s.citation === "object"
+        ? (s.citation as Record<string, unknown>)
+        : undefined;
+    const citation = rawCit
+      ? {
+          ...(rawCit.authors ? { authors: String(rawCit.authors) } : {}),
+          ...(rawCit.journal ? { journal: String(rawCit.journal) } : {}),
+          ...(rawCit.year !== undefined && rawCit.year !== null && rawCit.year !== ""
+            ? { year: typeof rawCit.year === "number" ? rawCit.year : String(rawCit.year) }
+            : {}),
+          ...(rawCit.pmid ? { pmid: String(rawCit.pmid) } : {}),
+          ...(rawCit.pmcid ? { pmcid: String(rawCit.pmcid) } : {}),
+          ...(rawCit.doi ? { doi: String(rawCit.doi) } : {}),
+          ...(rawCit.url ? { url: String(rawCit.url) } : {}),
+        }
+      : undefined;
+
+    const glossary = Array.isArray(s.glossary)
+      ? s.glossary
+          .filter((g): g is Record<string, unknown> => Boolean(g && typeof g === "object"))
+          .map(g => ({
+            term: String(g.term || ""),
+            definition: String(g.definition || ""),
+            ...(g.evidenceIds
+              ? { evidenceIds: normalizeIdList(g.evidenceIds, "E") }
+              : {}),
+          }))
+          .filter(g => g.term && g.definition)
+      : undefined;
+
+    const sections: PaperSectionSpec[] = Array.isArray(s.sections)
+      ? s.sections
+          .filter((sec): sec is Record<string, unknown> => Boolean(sec && typeof sec === "object"))
+          .map((sec, idx) => {
+            const highlights: PaperHighlightSpec[] | undefined = Array.isArray(sec.highlights)
+              ? sec.highlights
+                  .filter((h): h is Record<string, unknown> => Boolean(h && typeof h === "object"))
+                  .map(h => {
+                    const clIdx = parseIndex(h.claimId, "C");
+                    const role: PaperHighlightSpec["role"] =
+                      h.role === "measured" ||
+                      h.role === "cited" ||
+                      h.role === "inference" ||
+                      h.role === "caveat"
+                        ? h.role
+                        : undefined;
+                    return {
+                      quote: String(h.quote || ""),
+                      ...(clIdx !== null ? { claimId: clIdx } : {}),
+                      ...(role ? { role } : {}),
+                      ...(h.note ? { note: String(h.note) } : {}),
+                    };
+                  })
+                  .filter(h => h.quote.length > 0)
+              : undefined;
+
+            const marginNotes: PaperMarginNoteSpec[] | undefined = Array.isArray(sec.marginNotes)
+              ? sec.marginNotes
+                  .filter((n): n is Record<string, unknown> => Boolean(n && typeof n === "object"))
+                  .map(n => {
+                    const noteKind: PaperNoteKind | undefined =
+                      n.kind === "gloss" ||
+                      n.kind === "caveat" ||
+                      n.kind === "check" ||
+                      n.kind === "context"
+                        ? n.kind
+                        : undefined;
+                    return {
+                      label: String(n.label || ""),
+                      ...(noteKind ? { kind: noteKind } : {}),
+                      body: String(n.body || ""),
+                      ...(n.claimIds ? { claimIds: normalizeIdList(n.claimIds, "C") } : {}),
+                      ...(n.evidenceIds
+                        ? { evidenceIds: normalizeIdList(n.evidenceIds, "E") }
+                        : {}),
+                    };
+                  })
+                  .filter(n => n.label || n.body)
+              : undefined;
+
+            const rawTable =
+              sec.table && typeof sec.table === "object"
+                ? (sec.table as Record<string, unknown>)
+                : undefined;
+            const table =
+              rawTable && Array.isArray(rawTable.columns) && Array.isArray(rawTable.rows)
+                ? {
+                    ...(rawTable.caption ? { caption: String(rawTable.caption) } : {}),
+                    columns: rawTable.columns.map(String),
+                    rows: rawTable.rows.map((r: unknown) =>
+                      Array.isArray(r)
+                        ? r.map(v =>
+                            v === null ||
+                            typeof v === "string" ||
+                            typeof v === "number" ||
+                            typeof v === "boolean"
+                              ? v
+                              : String(v ?? "")
+                          )
+                        : []
+                    ),
+                  }
+                : undefined;
+
+            const rawFig =
+              sec.figure && typeof sec.figure === "object"
+                ? (sec.figure as Record<string, unknown>)
+                : undefined;
+            const figure =
+              rawFig && typeof rawFig.imageDataUrl === "string" && rawFig.imageDataUrl
+                ? {
+                    imageDataUrl: rawFig.imageDataUrl,
+                    ...(rawFig.caption ? { caption: String(rawFig.caption) } : {}),
+                  }
+                : undefined;
+
+            const role =
+              sec.role === "abstract" ||
+              sec.role === "background" ||
+              sec.role === "methods" ||
+              sec.role === "results" ||
+              sec.role === "discussion" ||
+              sec.role === "limitations"
+                ? sec.role
+                : undefined;
+
+            return {
+              id: sec.id ? String(sec.id) : `sec-${idx + 1}`,
+              heading: String(sec.heading || ""),
+              ...(role ? { role } : {}),
+              body: String(sec.body || ""),
+              ...(sec.excerpt ? { excerpt: String(sec.excerpt) } : {}),
+              ...(highlights && highlights.length > 0 ? { highlights } : {}),
+              ...(table ? { table } : {}),
+              ...(figure ? { figure } : {}),
+              ...(marginNotes && marginNotes.length > 0 ? { marginNotes } : {}),
+              ...(sec.claimIds ? { claimIds: normalizeIdList(sec.claimIds, "C") } : {}),
+              ...(sec.evidenceIds
+                ? { evidenceIds: normalizeIdList(sec.evidenceIds, "E") }
+                : {}),
+            };
+          })
+      : [];
+
+    const paperSpec: PaperViewSpec = {
+      ...(citation && Object.keys(citation).length > 0 ? { citation } : {}),
+      ...(s.takeaway ? { takeaway: String(s.takeaway) } : {}),
+      ...(glossary && glossary.length > 0 ? { glossary } : {}),
+      sections,
+      ...(s.evidenceIds ? { evidenceIds: normalizeIdList(s.evidenceIds, "E") } : {}),
+      ...(s.claimIds ? { claimIds: normalizeIdList(s.claimIds, "C") } : {}),
+    };
+    return paperSpec;
   }
   // chart
   const data = Array.isArray(s.data)
@@ -334,7 +495,7 @@ export const CHARMDEC_MCP_TOOL_LIST = [
           type: "string",
           description: "Optional stable slug (e.g. 'drug-candidates') to update an existing view in place",
         },
-        kind: { type: "string", enum: ["table", "matrix", "brief", "chart"] },
+        kind: { type: "string", enum: ["table", "matrix", "brief", "chart", "paper"] },
         title: { type: "string" },
         description: { type: "string" },
         spec: {

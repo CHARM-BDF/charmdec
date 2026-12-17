@@ -164,7 +164,7 @@ export interface ScriptRunRecord {
   createdAt: string;
 }
 
-export type CanvasViewKind = "table" | "matrix" | "brief" | "chart";
+export type CanvasViewKind = "table" | "matrix" | "brief" | "chart" | "paper";
 
 export interface TableViewSpec {
   columns: Array<{ key: string; label: string; numeric?: boolean }>;
@@ -223,11 +223,73 @@ export interface ChartViewSpec {
   imageDataUrl?: string;
 }
 
+export type PaperNoteKind = "gloss" | "caveat" | "check" | "context";
+
+export interface PaperMarginNoteSpec {
+  label: string;
+  kind?: PaperNoteKind;
+  body: string;
+  claimIds?: number[];
+  evidenceIds?: number[];
+}
+
+export interface PaperHighlightSpec {
+  quote: string;
+  claimId?: number;
+  role?: "measured" | "cited" | "inference" | "caveat";
+  note?: string;
+}
+
+export interface PaperInlineTableSpec {
+  caption?: string;
+  columns: string[];
+  rows: Array<Array<string | number | boolean | null>>;
+}
+
+export interface PaperSectionSpec {
+  id?: string;
+  heading: string;
+  role?: "abstract" | "background" | "methods" | "results" | "discussion" | "limitations";
+  body: string;
+  excerpt?: string;
+  highlights?: PaperHighlightSpec[];
+  table?: PaperInlineTableSpec;
+  figure?: {
+    imageDataUrl: string;
+    caption?: string;
+  };
+  marginNotes?: PaperMarginNoteSpec[];
+  claimIds?: number[];
+  evidenceIds?: number[];
+}
+
+export interface PaperViewSpec {
+  citation?: {
+    authors?: string;
+    journal?: string;
+    year?: string | number;
+    pmid?: string;
+    pmcid?: string;
+    doi?: string;
+    url?: string;
+  };
+  takeaway?: string;
+  glossary?: Array<{
+    term: string;
+    definition: string;
+    evidenceIds?: number[];
+  }>;
+  sections: PaperSectionSpec[];
+  evidenceIds?: number[];
+  claimIds?: number[];
+}
+
 export type CanvasViewSpec =
   | TableViewSpec
   | MatrixViewSpec
   | BriefViewSpec
-  | ChartViewSpec;
+  | ChartViewSpec
+  | PaperViewSpec;
 
 export interface CanvasViewRecord {
   id: string;

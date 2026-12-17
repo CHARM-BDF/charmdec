@@ -100,3 +100,51 @@ Either a horizontal bar chart (`chartType: "bar"`) or a grounded image
   ]
 }
 ```
+
+## 5. `paper`
+Tufte-style annotated Paper Reader view: readable paper sections on the left with
+inline claim highlights (auto-matched from linked `claimIds` or explicit `highlights`),
+and live margin notes + automatic dispute/attack cards (`rebuts`/`undercuts` from the
+ledger) aligned beside each section on the right.
+```json
+{
+  "citation": {
+    "authors": "Rossouw JE, Anderson GL, Prentice RL, et al.",
+    "journal": "JAMA",
+    "year": 2002,
+    "pmid": "12117397",
+    "doi": "10.1001/jama.288.3.321"
+  },
+  "takeaway": "WHI stopped early for excess breast cancer and CHD overall, but enrolled mostly older women (mean age 63.4y), motivating the Timing Hypothesis.",
+  "glossary": [
+    { "term": "CEE+MPA", "definition": "Conjugated equine estrogens 0.625 mg/d plus medroxyprogesterone acetate 2.5 mg/d." }
+  ],
+  "evidenceIds": ["E7"],
+  "claimIds": ["C2", "C4"],
+  "sections": [
+    {
+      "heading": "Primary Cardiovascular Outcomes",
+      "role": "results",
+      "body": "In 16,608 postmenopausal women aged 50-79 years, CEE+MPA increased coronary heart disease (HR 1.29), stroke (HR 1.41), and pulmonary embolism (HR 2.13).",
+      "highlights": [
+        { "quote": "CEE+MPA increased coronary heart disease (HR 1.29)", "claimId": "C2", "role": "measured" }
+      ],
+      "table": {
+        "caption": "WHI Estrogen + Progestin Primary Outcomes",
+        "columns": ["Endpoint", "Hazard Ratio", "95% CI"],
+        "rows": [["CHD", "1.29", "1.02–1.63"], ["Stroke", "1.41", "1.07–1.85"]]
+      },
+      "marginNotes": [
+        {
+          "label": "Cohort age skew",
+          "kind": "caveat",
+          "body": "Mean age at enrollment was 63.4 years (>10 years post-menopause for most women).",
+          "claimIds": ["C4"]
+        }
+      ],
+      "claimIds": ["C2", "C4"],
+      "evidenceIds": ["E7"]
+    }
+  ]
+}
+```
