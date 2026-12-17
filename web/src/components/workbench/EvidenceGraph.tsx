@@ -21,7 +21,6 @@ import {
   Ban,
   History,
   Layers,
-  FlaskConical,
   Flame,
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
@@ -169,7 +168,6 @@ export default function EvidenceGraph() {
   const whatIfAttackIds = useWorkspaceStore(s => s.whatIfAttackIds);
   const whatIfUndercuts = useWorkspaceStore(s => s.whatIfUndercuts);
   const whatIfMode = useWorkspaceStore(s => s.whatIfMode);
-  const setWhatIfMode = useWorkspaceStore(s => s.setWhatIfMode);
   const toggleWhatIfEvidence = useWorkspaceStore(s => s.toggleWhatIfEvidence);
   const toggleWhatIfClaim = useWorkspaceStore(s => s.toggleWhatIfClaim);
   const toggleWhatIfAttack = useWorkspaceStore(s => s.toggleWhatIfAttack);
@@ -198,10 +196,10 @@ export default function EvidenceGraph() {
 
   const workspaceSensitivity = useMemo(
     () =>
-      snapshot && (showKeystones || whatIfMode)
+      snapshot && showKeystones
         ? analyzeWorkspaceSensitivity(snapshot.ledger, snapshot.promotions)
         : null,
-    [snapshot, showKeystones, whatIfMode]
+    [snapshot, showKeystones]
   );
 
   // Pan & Zoom state
@@ -983,21 +981,8 @@ export default function EvidenceGraph() {
       <div className="absolute top-3 left-3 z-20 flex items-center gap-1.5 flex-wrap">
         <button
           type="button"
-          onClick={() => setWhatIfMode(!whatIfMode)}
-          title="Click any evidence or claim node to simulate retraction without modifying the ledger"
-          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border shadow-sm backdrop-blur transition-colors ${
-            whatIfMode
-              ? "bg-amber-50/95 border-amber-400 text-amber-900 dark:bg-amber-950/90 dark:border-amber-700 dark:text-amber-200"
-              : "bg-white/90 border-zinc-200 text-zinc-600 hover:text-zinc-900 dark:bg-zinc-900/90 dark:border-zinc-700 dark:text-zinc-300"
-          }`}
-        >
-          <FlaskConical size={12} />
-          <span>{whatIfMode ? "What-If: On" : "What-If"}</span>
-        </button>
-        <button
-          type="button"
           onClick={() => setShowKeystones(v => !v)}
-          title="Highlight load-bearing single points of failure (keystones) and reinstatement levers across the graph"
+          title="Highlight single points of failure and reinstatement levers on the graph"
           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border shadow-sm backdrop-blur transition-colors ${
             showKeystones
               ? "bg-rose-50/95 border-rose-300 text-rose-800 dark:bg-rose-950/90 dark:border-rose-800 dark:text-rose-200"
@@ -1005,7 +990,7 @@ export default function EvidenceGraph() {
           }`}
         >
           <Flame size={12} />
-          <span>{showKeystones ? "Keystones: On" : "Keystones"}</span>
+          <span>{showKeystones ? "Weak spots: On" : "Weak spots"}</span>
         </button>
         {failedOrEmptyCount > 0 && validEvidenceCount > 0 && (
           <button
@@ -1372,11 +1357,11 @@ export default function EvidenceGraph() {
 
               const evSens = workspaceSensitivity?.byEvidenceId.get(ev.id);
               const showEvKeystone =
-                (showKeystones || whatIfMode) &&
+                showKeystones &&
                 !isSimEvBroken &&
                 Boolean(evSens?.isKeystone);
               const showEvLever =
-                (showKeystones || whatIfMode) &&
+                showKeystones &&
                 !isSimEvBroken &&
                 Boolean(evSens?.isReinstatementLever);
               return (
@@ -1459,18 +1444,18 @@ export default function EvidenceGraph() {
                     <div className="flex items-center gap-1">
                       {showEvKeystone && evSens && (
                         <span
-                          title={`Keystone evidence: dropping ${ev.label} breaks ${evSens.brokenClaimIds.length} claim${evSens.brokenClaimIds.length !== 1 ? "s" : ""}`}
-                          className="px-1.5 py-0.2 rounded-full text-[9px] font-mono font-semibold bg-rose-100 text-rose-700 border border-rose-200 dark:bg-rose-950/70 dark:text-rose-300 dark:border-rose-800"
+                          title={`Single point of failure: dropping ${ev.label} breaks ${evSens.brokenClaimIds.length} claim${evSens.brokenClaimIds.length !== 1 ? "s" : ""}`}
+                          className="px-1.5 py-0.2 rounded-full text-[9px] font-medium bg-rose-100 text-rose-700 border border-rose-200 dark:bg-rose-950/70 dark:text-rose-300 dark:border-rose-800"
                         >
-                          SPOF -{evSens.brokenClaimIds.length}C
+                          breaks {evSens.brokenClaimIds.length}
                         </span>
                       )}
                       {showEvLever && evSens && (
                         <span
-                          title={`Reinstatement lever: dropping ${ev.label} reinstates ${evSens.reinstatedClaimIds.length} claim${evSens.reinstatedClaimIds.length !== 1 ? "s" : ""}`}
-                          className="px-1.5 py-0.2 rounded-full text-[9px] font-mono font-semibold bg-emerald-100 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800"
+                          title={`Dropping ${ev.label} reinstates ${evSens.reinstatedClaimIds.length} claim${evSens.reinstatedClaimIds.length !== 1 ? "s" : ""}`}
+                          className="px-1.5 py-0.2 rounded-full text-[9px] font-medium bg-emerald-100 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800"
                         >
-                          ↑ +{evSens.reinstatedClaimIds.length}C
+                          reinstates {evSens.reinstatedClaimIds.length}
                         </span>
                       )}
                       {promo && (
@@ -1511,13 +1496,13 @@ export default function EvidenceGraph() {
               const degraded = whatIfSim.degradedClaimIds.get(c.id);
               const clSens = workspaceSensitivity?.byClaimId.get(c.id);
               const showClKeystone =
-                (showKeystones || whatIfMode) &&
+                showKeystones &&
                 !isSimDirect &&
                 !isImpacted &&
                 !isDefeated &&
                 Boolean(clSens?.isKeystone);
               const showClLever =
-                (showKeystones || whatIfMode) &&
+                showKeystones &&
                 !isSimDirect &&
                 !isImpacted &&
                 !isDefeated &&
@@ -1668,18 +1653,18 @@ export default function EvidenceGraph() {
                     <div className="flex items-center gap-1.5 shrink-0">
                       {showClKeystone && clSens && (
                         <span
-                          title={`Load-bearing claim: retracting ${c.label} breaks ${clSens.brokenClaimIds.length} downstream claim${clSens.brokenClaimIds.length !== 1 ? "s" : ""}`}
-                          className="px-1.5 py-0.2 rounded-full text-[9px] font-mono font-semibold bg-rose-100 text-rose-700 border border-rose-200 dark:bg-rose-950/70 dark:text-rose-300 dark:border-rose-800"
+                          title={`Load-bearing claim: dropping ${c.label} breaks ${clSens.brokenClaimIds.length} downstream claim${clSens.brokenClaimIds.length !== 1 ? "s" : ""}`}
+                          className="px-1.5 py-0.2 rounded-full text-[9px] font-medium bg-rose-100 text-rose-700 border border-rose-200 dark:bg-rose-950/70 dark:text-rose-300 dark:border-rose-800"
                         >
-                          SPOF -{clSens.brokenClaimIds.length}C
+                          breaks {clSens.brokenClaimIds.length}
                         </span>
                       )}
                       {showClLever && clSens && (
                         <span
-                          title={`Reinstatement lever: defeating ${c.label} reinstates ${clSens.reinstatedClaimIds.length} claim${clSens.reinstatedClaimIds.length !== 1 ? "s" : ""}`}
-                          className="px-1.5 py-0.2 rounded-full text-[9px] font-mono font-semibold bg-emerald-100 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800"
+                          title={`Defeating ${c.label} reinstates ${clSens.reinstatedClaimIds.length} claim${clSens.reinstatedClaimIds.length !== 1 ? "s" : ""}`}
+                          className="px-1.5 py-0.2 rounded-full text-[9px] font-medium bg-emerald-100 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800"
                         >
-                          ↑ +{clSens.reinstatedClaimIds.length}C
+                          reinstates {clSens.reinstatedClaimIds.length}
                         </span>
                       )}
                       {(() => {
