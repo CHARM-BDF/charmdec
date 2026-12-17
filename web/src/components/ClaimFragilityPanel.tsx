@@ -69,8 +69,15 @@ export default function ClaimFragilityPanel({ claim }: ClaimFragilityPanelProps)
 
   if (!analysis || analysis.mode === "none") return null;
 
+  // Leaf claims (observed/declared with no premiseGroups) inherently report one
+  // source E# and cannot hold disjunctive backup premiseGroups themselves.
+  // Only show the panel on leaf claims when they are defeated/contested and can be reinstated.
+  const isLeafClaim = claim.premiseGroups.length === 0;
+  if (isLeafClaim && analysis.reinstatementSets.length === 0) return null;
+
   const hasBreakSets =
-    analysis.evidenceCutSets.length > 0 || analysis.claimCutSets.length > 0;
+    !isLeafClaim &&
+    (analysis.evidenceCutSets.length > 0 || analysis.claimCutSets.length > 0);
   const hasReinstateSets = analysis.reinstatementSets.length > 0;
   if (!hasBreakSets && !hasReinstateSets) return null;
 
@@ -197,9 +204,12 @@ export default function ClaimFragilityPanel({ claim }: ClaimFragilityPanelProps)
   })();
 
   const hasBothBreakViews =
-    analysis.evidenceCutSets.length > 0 && analysis.claimCutSets.length > 0;
-  const activeBreakSets =
-    showPremiseView && analysis.claimCutSets.length > 0
+    !isLeafClaim &&
+    analysis.evidenceCutSets.length > 0 &&
+    analysis.claimCutSets.length > 0;
+  const activeBreakSets = isLeafClaim
+    ? []
+    : showPremiseView && analysis.claimCutSets.length > 0
       ? analysis.claimCutSets
       : analysis.evidenceCutSets.length > 0
         ? analysis.evidenceCutSets
@@ -281,7 +291,7 @@ export default function ClaimFragilityPanel({ claim }: ClaimFragilityPanelProps)
             </div>
           )}
 
-          {analysis.mode === "break" && analysis.evidenceResilience === 1 && (
+          {!isLeafClaim && analysis.mode === "break" && analysis.evidenceResilience === 1 && (
             <div className="pt-1.5 flex items-center justify-end border-t border-zinc-200/70 dark:border-zinc-800">
               <button
                 type="button"
