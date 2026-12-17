@@ -739,11 +739,15 @@ export default function InspectorDrawer() {
                 </p>
               )}
 
-              {promo.proof?.negativeControls &&
-                promo.proof.negativeControls.length > 0 && (
+              {promo.proof &&
+                ((promo.proof.negativeControls &&
+                  promo.proof.negativeControls.length > 0) ||
+                  rules.some(r => r.formula?.includes("∀"))) && (
                   <KernelGuardrailsPanel
-                    controls={promo.proof.negativeControls}
+                    controls={promo.proof.negativeControls ?? []}
                     approvedProposition={promo.proof.proposition}
+                    workspaceId={snapshot.workspace.id}
+                    promotionId={promo.id}
                     compact
                   />
                 )}

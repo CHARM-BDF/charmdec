@@ -353,6 +353,8 @@ export interface Settings {
   apiKeys: Partial<Record<ProviderName, string>>;
   googleCloudProject?: string;
   googleCloudLocation?: string;
+  eigeniusMcpUrl?: string;
+  eigeniusMcpToken?: string;
   blockedServers: string[];
   blockedTools: string[];
   requireScriptApproval: boolean;
@@ -360,10 +362,62 @@ export interface Settings {
     googleCloudProject: string;
     googleCloudLocation: string;
     awsRegion: string;
+    eigeniusMcpUrl?: string;
+    hasEigeniusToken?: boolean;
     hasAnthropicKey: boolean;
     hasOpenaiKey: boolean;
     hasGeminiKey: boolean;
   };
+}
+
+export interface EigeniusRuleParamOption {
+  iri: string;
+  label: string;
+  description?: string;
+}
+
+export interface EigeniusRuleParam {
+  name: string;
+  domainIri: string;
+  domainLabel: string;
+  baselineArgIri: string;
+  options: EigeniusRuleParamOption[];
+}
+
+export interface EigeniusRuleProbeSchema {
+  probeable: boolean;
+  reason?: string;
+  promotionId: string;
+  branch: string;
+  ruleIri?: string;
+  ruleLabel?: string;
+  formula?: string;
+  conclusionPredicate?: string;
+  params: EigeniusRuleParam[];
+  premises: Array<{ index: number; formula: string }>;
+}
+
+export interface EigeniusPremiseCheck {
+  index: number;
+  expected: string;
+  matched: boolean;
+  witnessIri?: string;
+  supplied?: string;
+}
+
+export interface EigeniusRuleProbeResult {
+  verdict: "holds" | "blocked";
+  attemptedClaim: string;
+  ruleIri: string;
+  ruleLabel: string;
+  branch: string;
+  args: Record<string, string>;
+  premiseChecks: EigeniusPremiseCheck[];
+  kernelRule?: string;
+  kernelError?: string;
+  expected?: string;
+  supplied?: string;
+  suggestedGuardrail?: EigeniusNegativeControl;
 }
 
 export interface McpServerStatus {

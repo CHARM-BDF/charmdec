@@ -25,6 +25,8 @@ export default function SettingsModal() {
   const [apiKey, setApiKey] = useState("");
   const [gcpProject, setGcpProject] = useState("");
   const [gcpLocation, setGcpLocation] = useState("global");
+  const [eigeniusMcpUrl, setEigeniusMcpUrl] = useState("");
+  const [eigeniusMcpToken, setEigeniusMcpToken] = useState("");
 
   useEffect(() => {
     if (settings) {
@@ -40,6 +42,10 @@ export default function SettingsModal() {
           settings.envStatus?.googleCloudLocation ||
           "global"
       );
+      setEigeniusMcpUrl(
+        settings.eigeniusMcpUrl || settings.envStatus?.eigeniusMcpUrl || ""
+      );
+      setEigeniusMcpToken(settings.eigeniusMcpToken || "");
     }
   }, [settings, open]);
 
@@ -59,6 +65,8 @@ export default function SettingsModal() {
       apiKeys: nextKeys,
       googleCloudProject: gcpProject.trim() || undefined,
       googleCloudLocation: gcpLocation.trim() || "global",
+      eigeniusMcpUrl: eigeniusMcpUrl.trim() || undefined,
+      eigeniusMcpToken: eigeniusMcpToken.trim() || undefined,
     });
     setOpen(false);
   };
@@ -168,6 +176,39 @@ export default function SettingsModal() {
               />
             </div>
           )}
+
+          <div className="rounded-lg border border-indigo-200/80 dark:border-indigo-900/70 bg-indigo-50/40 dark:bg-indigo-950/20 p-2.5 space-y-2">
+            <div className="text-[11px] font-medium text-indigo-900 dark:text-indigo-200">
+              Eigenius Kernel (Live Rule Stress Testing)
+            </div>
+            <div>
+              <label className="block font-medium text-zinc-500 mb-1">
+                Eigenius MCP URL (hosted or local)
+              </label>
+              <input
+                value={eigeniusMcpUrl}
+                onChange={e => setEigeniusMcpUrl(e.target.value)}
+                placeholder="http://localhost:8080/mcp"
+                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px]"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-zinc-500 mb-1">
+                Bearer Token (optional)
+              </label>
+              <input
+                type="password"
+                value={eigeniusMcpToken}
+                onChange={e => setEigeniusMcpToken(e.target.value)}
+                placeholder={
+                  settings?.envStatus?.hasEigeniusToken
+                    ? "Using EIGENIUS_MCP_TOKEN from server env"
+                    : "Optional"
+                }
+                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px]"
+              />
+            </div>
+          </div>
 
           <div>
             <label className="block font-medium text-zinc-500 mb-1">Theme</label>
