@@ -822,8 +822,11 @@ function extractMismatchFromKernelError(
   if (idx === -1) return {};
   const leftRaw = errorText.slice(0, idx).trim();
   const rightRaw = errorText.slice(idx + 1).trim();
-  const colonIdx = leftRaw.lastIndexOf(":");
-  const supplied = (colonIdx !== -1 ? leftRaw.slice(colonIdx + 1) : leftRaw).trim();
+  const marker = "unification mismatch:";
+  const markerIdx = leftRaw.toLowerCase().lastIndexOf(marker);
+  const supplied = (
+    markerIdx !== -1 ? leftRaw.slice(markerIdx + marker.length) : leftRaw
+  ).trim();
   const expected = rightRaw.split(/\r?\n/)[0]?.trim();
   return {
     ...(expected ? { expected } : {}),
@@ -936,8 +939,8 @@ export async function runEigeniusRuleProbe(
   const parsedMismatch = extractMismatchFromKernelError(kernelError);
   const firstUnmatched = premiseChecks.find(p => !p.matched);
 
-  const expected = parsedMismatch.expected || firstUnmatched?.expected;
-  const supplied = parsedMismatch.supplied || firstUnmatched?.supplied;
+  const expected = firstUnmatched?.expected || parsedMismatch.expected;
+  const supplied = firstUnmatched?.supplied || parsedMismatch.supplied;
 
   const argLabels = parsedRule.params
     .map(p => shortIriName(resolvedArgs[p.name]))
