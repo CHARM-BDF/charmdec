@@ -38,6 +38,7 @@ import type {
   CanvasViewSpec,
   ChatMessageRecord,
   ClaimMeta,
+  EigeniusNegativeControl,
   EigeniusProofSpec,
   EigeniusPromotionRecord,
   EvidenceMeta,
@@ -1161,6 +1162,38 @@ export class SqliteLedgerStore {
         createdAt: String(r.created_at),
       };
     });
+  }
+
+  appendNegativeControl(
+    workspaceId: string,
+    promotionId: string,
+    control: EigeniusNegativeControl
+  ): EigeniusPromotionRecord | null {
+    const existing = this.getPromotions(workspaceId).find(
+      p => p.id === promotionId
+    );
+    if (!existing) return null;
+    const baseProof: EigeniusProofSpec = existing.proof ?? {
+      tree: { kind: "claim", label: existing.resourceIri },
+    };
+    const prev = baseProof.negativeControls ?? [];
+    const deduped = prev.filter(
+      c => c.id !== control.id && c.attemptedClaim !== control.attemptedClaim
+    );
+    const nextProof: EigeniusProofSpec = {
+      ...baseProof,
+      negativeControls: [...deduped, { ...control, rejected: true }],
+    };
+    this.db
+      .prepare(
+        `UPDATE eigenius_promotions SET proof_json = ? WHERE id = ? AND workspace_id = ?`
+      )
+      .run(JSON.stringify(nextProof), promotionId, workspaceId);
+    this.touchWorkspace(workspaceId);
+    return {
+      ...existing,
+      proof: nextProof,
+    };
   }
 
   // -------------------------------------------------------------------------

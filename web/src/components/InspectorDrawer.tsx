@@ -39,6 +39,7 @@ import {
 } from "../lib/epistemic-ui.ts";
 import {
   buildEigenqlQuery,
+  eigeniusNotebooksUrl,
   formatVerdictLabel,
   groupPromotionsByLayer,
   isVerifiedVerdict,
@@ -192,9 +193,11 @@ function CombinatorTreeView({
 
 function EigeniusPromotionCard({
   promotions,
+  workspaceId,
   onInspectLayer,
 }: {
   promotions: EigeniusPromotionRecord[];
+  workspaceId?: string;
   onInspectLayer: (layerId: string) => void;
 }) {
   if (promotions.length === 0) return null;
@@ -206,43 +209,60 @@ function EigeniusPromotionCard({
           Promoted to Eigenius
         </span>
       </div>
-      {promotions.map(p => (
-        <div
-          key={p.id}
-          className="rounded-lg bg-white/80 dark:bg-zinc-900/70 border border-indigo-200/60 dark:border-indigo-900/50 p-2 space-y-1 text-[11px]"
-        >
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <button
-              type="button"
-              onClick={() => onInspectLayer(p.layerId)}
-              className="inline-flex items-center gap-1 font-mono font-semibold text-indigo-700 dark:text-indigo-300 hover:underline"
-            >
-              <span>{p.branch}</span>
-              <span className="text-[10px] font-normal text-indigo-500">
-                @ {p.layerId.slice(0, 10)}… →
+      {promotions.map(p => {
+        const { rules } = extractProofParts(p.proof?.tree);
+        const showGuardrails = Boolean(
+          p.proof &&
+            ((p.proof.negativeControls && p.proof.negativeControls.length > 0) ||
+              rules.some(r => r.formula?.includes("∀")))
+        );
+        return (
+          <div
+            key={p.id}
+            className="rounded-lg bg-white/80 dark:bg-zinc-900/70 border border-indigo-200/60 dark:border-indigo-900/50 p-2 space-y-1 text-[11px]"
+          >
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => onInspectLayer(p.layerId)}
+                className="inline-flex items-center gap-1 font-mono font-semibold text-indigo-700 dark:text-indigo-300 hover:underline"
+              >
+                <span>{p.branch}</span>
+                <span className="text-[10px] font-normal text-indigo-500">
+                  @ {p.layerId.slice(0, 10)}… →
+                </span>
+              </button>
+              <span
+                className={`text-[9px] uppercase font-semibold px-1.5 py-0.2 rounded-full border ${verdictBadgeStyle(p.verdict)}`}
+              >
+                {formatVerdictLabel(p.verdict)}
               </span>
-            </button>
-            <span
-              className={`text-[9px] uppercase font-semibold px-1.5 py-0.2 rounded-full border ${verdictBadgeStyle(p.verdict)}`}
-            >
-              {formatVerdictLabel(p.verdict)}
-            </span>
-          </div>
-          <div className="font-mono text-[10px] text-zinc-600 dark:text-zinc-300 break-all">
-            {p.resourceIri}
-          </div>
-          {p.taskId && (
-            <div className="font-mono text-[10px] text-zinc-400">
-              task: {p.taskId}
             </div>
-          )}
-          {p.notes && (
-            <div className="text-[11px] text-zinc-600 dark:text-zinc-300">
-              {p.notes}
+            <div className="font-mono text-[10px] text-zinc-600 dark:text-zinc-300 break-all">
+              {p.resourceIri}
             </div>
-          )}
-        </div>
-      ))}
+            {p.taskId && (
+              <div className="font-mono text-[10px] text-zinc-400">
+                task: {p.taskId}
+              </div>
+            )}
+            {p.notes && (
+              <div className="text-[11px] text-zinc-600 dark:text-zinc-300">
+                {p.notes}
+              </div>
+            )}
+            {showGuardrails && p.proof && (
+              <KernelGuardrailsPanel
+                controls={p.proof.negativeControls ?? []}
+                approvedProposition={p.proof.proposition}
+                workspaceId={workspaceId}
+                promotionId={p.id}
+                compact
+              />
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -278,6 +298,7 @@ function sourceLink(sid: string): string | null {
 
 export default function InspectorDrawer() {
   const snapshot = useWorkspaceStore(s => s.snapshot);
+  const settings = useWorkspaceStore(s => s.settings);
   const target = useWorkspaceStore(s => s.inspectorTarget);
   const history = useWorkspaceStore(s => s.inspectorHistory);
   const inspectorBack = useWorkspaceStore(s => s.inspectorBack);
@@ -739,11 +760,15 @@ export default function InspectorDrawer() {
                 </p>
               )}
 
-              {promo.proof?.negativeControls &&
-                promo.proof.negativeControls.length > 0 && (
+              {promo.proof &&
+                ((promo.proof.negativeControls &&
+                  promo.proof.negativeControls.length > 0) ||
+                  rules.some(r => r.formula?.includes("∀"))) && (
                   <KernelGuardrailsPanel
-                    controls={promo.proof.negativeControls}
+                    controls={promo.proof.negativeControls ?? []}
                     approvedProposition={promo.proof.proposition}
+                    workspaceId={snapshot.workspace.id}
+                    promotionId={promo.id}
                     compact
                   />
                 )}
@@ -1580,6 +1605,7 @@ export default function InspectorDrawer() {
           {/* Eigenius Kernel Promotion Record */}
           <EigeniusPromotionCard
             promotions={claimPromotions}
+            workspaceId={snapshot.workspace.id}
             onInspectLayer={inspectEigeniusLayer}
           />
 
@@ -2114,7 +2140,7 @@ export default function InspectorDrawer() {
                 Open Eigenius Tab →
               </button>
               <a
-                href="http://localhost:8080/notebooks/"
+                href={eigeniusNotebooksUrl(settings)}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800"

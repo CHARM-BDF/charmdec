@@ -15,16 +15,20 @@ import {
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 import {
   buildEigenqlQuery,
+  eigeniusNotebooksUrl,
   formatVerdictLabel,
   groupPromotionsByLayer,
   isVerifiedVerdict,
   verdictBadgeStyle,
 } from "../../lib/eigenius-ui.ts";
 import { KIND_BADGE, STATUS_BADGE, statusLabel } from "../../lib/epistemic-ui.ts";
+import { extractProofParts } from "../../lib/proof-ui.ts";
 import { simulateRetractions } from "../../lib/whatif.ts";
+import KernelGuardrailsPanel from "./KernelGuardrailsPanel.tsx";
 
 export default function EigeniusTab() {
   const snapshot = useWorkspaceStore(s => s.snapshot);
+  const settings = useWorkspaceStore(s => s.settings);
   const focusClaim = useWorkspaceStore(s => s.focusClaim);
   const focusEvidence = useWorkspaceStore(s => s.focusEvidence);
   const inspectEigeniusLayer = useWorkspaceStore(s => s.inspectEigeniusLayer);
@@ -122,7 +126,7 @@ export default function EigeniusTab() {
           </div>
 
           <a
-            href="http://localhost:8080/notebooks/"
+            href={eigeniusNotebooksUrl(settings)}
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 flex-shrink-0 self-start"
@@ -293,73 +297,91 @@ export default function EigeniusTab() {
                             const simReinstated = Boolean(
                               whatIfSim?.isActive && whatIfSim.reinstatedClaimIds.has(cid)
                             );
+                            const { rules } = extractProofParts(entry.proof?.tree);
+                            const hasGuardrails = Boolean(
+                              entry.proof &&
+                                ((entry.proof.negativeControls &&
+                                  entry.proof.negativeControls.length > 0) ||
+                                  rules.some(r => r.formula?.includes("∀")))
+                            );
                             return (
-                              <button
-                                key={entry.id}
-                                type="button"
-                                onClick={() => focusClaim(cid, false)}
-                                className={`w-full text-left px-3 py-2.5 transition-colors flex items-start justify-between gap-3 ${
-                                  simBroken
-                                    ? "bg-rose-50/70 dark:bg-rose-950/25 hover:bg-rose-50 dark:hover:bg-rose-950/35"
-                                    : simReinstated
-                                      ? "bg-emerald-50/60 dark:bg-emerald-950/20 hover:bg-emerald-50"
-                                      : "hover:bg-zinc-50 dark:hover:bg-zinc-800/60"
-                                }`}
-                              >
-                                <div className="min-w-0 space-y-1">
-                                  <div className="flex items-center gap-1.5 flex-wrap">
-                                    <CheckCircle2
-                                      size={12}
-                                      className={
-                                        simBroken
-                                          ? "text-rose-500"
-                                          : isVerifiedVerdict(entry.verdict)
-                                            ? "text-emerald-500"
-                                            : "text-indigo-500"
-                                      }
-                                    />
-                                    <span
-                                      className={`font-mono text-xs font-bold ${
-                                        simBroken
-                                          ? "text-rose-700 dark:text-rose-300 line-through"
-                                          : "text-zinc-900 dark:text-zinc-100"
-                                      }`}
-                                    >
-                                      {claim ? claim.label : `C${cid + 1}`}
-                                    </span>
-                                    {claim && (
-                                      <span
-                                        className={`text-[9px] font-semibold uppercase px-1.5 py-0.2 rounded ${KIND_BADGE[claim.effectiveKind]}`}
-                                      >
-                                        {claim.effectiveKind}
-                                      </span>
-                                    )}
-                                    {simBroken && (
-                                      <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded bg-rose-600 text-white">
-                                        breaks
-                                      </span>
-                                    )}
-                                    {simReinstated && (
-                                      <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded bg-emerald-600 text-white">
-                                        ↑ reinstated
-                                      </span>
-                                    )}
-                                    <span className="font-mono text-[10px] text-zinc-400 truncate max-w-[320px]">
-                                      {entry.resourceIri}
-                                    </span>
-                                  </div>
-                                  {claim && (
-                                    <p className="text-xs text-zinc-700 dark:text-zinc-200 leading-snug line-clamp-2">
-                                      {claim.meta.statement}
-                                    </p>
-                                  )}
-                                </div>
-                                <span
-                                  className={`text-[9px] font-semibold uppercase px-1.5 py-0.5 rounded-full border flex-shrink-0 ${verdictBadgeStyle(entry.verdict)}`}
+                              <div key={entry.id}>
+                                <button
+                                  type="button"
+                                  onClick={() => focusClaim(cid, false)}
+                                  className={`w-full text-left px-3 py-2.5 transition-colors flex items-start justify-between gap-3 ${
+                                    simBroken
+                                      ? "bg-rose-50/70 dark:bg-rose-950/25 hover:bg-rose-50 dark:hover:bg-rose-950/35"
+                                      : simReinstated
+                                        ? "bg-emerald-50/60 dark:bg-emerald-950/20 hover:bg-emerald-50"
+                                        : "hover:bg-zinc-50 dark:hover:bg-zinc-800/60"
+                                  }`}
                                 >
-                                  {formatVerdictLabel(entry.verdict)}
-                                </span>
-                              </button>
+                                  <div className="min-w-0 space-y-1">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <CheckCircle2
+                                        size={12}
+                                        className={
+                                          simBroken
+                                            ? "text-rose-500"
+                                            : isVerifiedVerdict(entry.verdict)
+                                              ? "text-emerald-500"
+                                              : "text-indigo-500"
+                                        }
+                                      />
+                                      <span
+                                        className={`font-mono text-xs font-bold ${
+                                          simBroken
+                                            ? "text-rose-700 dark:text-rose-300 line-through"
+                                            : "text-zinc-900 dark:text-zinc-100"
+                                        }`}
+                                      >
+                                        {claim ? claim.label : `C${cid + 1}`}
+                                      </span>
+                                      {claim && (
+                                        <span
+                                          className={`text-[9px] font-semibold uppercase px-1.5 py-0.2 rounded ${KIND_BADGE[claim.effectiveKind]}`}
+                                        >
+                                          {claim.effectiveKind}
+                                        </span>
+                                      )}
+                                      {simBroken && (
+                                        <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded bg-rose-600 text-white">
+                                          breaks
+                                        </span>
+                                      )}
+                                      {simReinstated && (
+                                        <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded bg-emerald-600 text-white">
+                                          ↑ reinstated
+                                        </span>
+                                      )}
+                                      <span className="font-mono text-[10px] text-zinc-400 truncate max-w-[320px]">
+                                        {entry.resourceIri}
+                                      </span>
+                                    </div>
+                                    {claim && (
+                                      <p className="text-xs text-zinc-700 dark:text-zinc-200 leading-snug line-clamp-2">
+                                        {claim.meta.statement}
+                                      </p>
+                                    )}
+                                  </div>
+                                  <span
+                                    className={`text-[9px] font-semibold uppercase px-1.5 py-0.5 rounded-full border flex-shrink-0 ${verdictBadgeStyle(entry.verdict)}`}
+                                  >
+                                    {formatVerdictLabel(entry.verdict)}
+                                  </span>
+                                </button>
+                                {hasGuardrails && entry.proof && (
+                                  <div className="px-3 pb-3">
+                                    <KernelGuardrailsPanel
+                                      controls={entry.proof.negativeControls ?? []}
+                                      approvedProposition={entry.proof.proposition}
+                                      workspaceId={snapshot.workspace.id}
+                                      promotionId={entry.id}
+                                    />
+                                  </div>
+                                )}
+                              </div>
                             );
                           })}
                         </div>

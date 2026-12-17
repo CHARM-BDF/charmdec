@@ -356,6 +356,8 @@ export interface Settings {
   apiKeys: Partial<Record<ProviderName, string>>;
   googleCloudProject?: string;
   googleCloudLocation?: string;
+  eigeniusMcpUrl?: string;
+  eigeniusMcpToken?: string;
   blockedServers: string[];
   blockedTools: string[];
   requireScriptApproval: boolean;

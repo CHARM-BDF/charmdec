@@ -1,4 +1,17 @@
-import type { EigeniusPromotionRecord } from "../types.ts";
+import type { EigeniusPromotionRecord, Settings } from "../types.ts";
+
+/**
+ * Derive the Eigenius Notebooks UI URL from the configured Eigenius MCP endpoint
+ * (e.g. `https://host/mcp` -> `https://host/notebooks/`), falling back to local dev.
+ */
+export function eigeniusNotebooksUrl(settings?: Settings | null): string {
+  const raw =
+    settings?.eigeniusMcpUrl?.trim() ||
+    settings?.envStatus?.eigeniusMcpUrl?.trim() ||
+    "http://localhost:8080/mcp";
+  const base = raw.replace(/\/mcp\/?$/i, "").replace(/\/+$/, "");
+  return `${base}/notebooks/`;
+}
 
 export interface EigeniusLayerSummary {
   layerId: string;

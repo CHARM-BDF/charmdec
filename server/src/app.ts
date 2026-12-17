@@ -14,11 +14,17 @@ import { ChatOrchestrator } from "./chat/orchestrator.js";
 import { executeEpistemicScript } from "./runner/quickjs-runner.js";
 import { WorkspaceEventBus } from "./events/bus.js";
 import { createCharmDecMcpServer } from "./mcp-server/create-server.js";
+import {
+  EigeniusMcpClient,
+  introspectPromotionRule,
+  runEigeniusRuleProbe,
+} from "./eigenius/probe.js";
 import type {
   AnnotationStance,
   AnnotationTargetType,
   CanvasViewKind,
   CanvasViewSpec,
+  EigeniusNegativeControl,
   EigeniusProofSpec,
   ProviderName,
   RepairMode,
@@ -502,6 +508,123 @@ export function createApp(deps: AppDeps): express.Express {
     res.status(201).json(rec);
   });
 
+  const resolveEigeniusClient = () => {
+    const settings = store.loadSettings();
+    const url =
+      settings.eigeniusMcpUrl?.trim() ||
+      process.env.EIGENIUS_MCP_URL?.trim() ||
+      "http://localhost:8080/mcp";
+    const token =
+      settings.eigeniusMcpToken?.trim() ||
+      process.env.EIGENIUS_MCP_TOKEN?.trim() ||
+      undefined;
+    return {
+      url,
+      configured: Boolean(
+        settings.eigeniusMcpUrl?.trim() || process.env.EIGENIUS_MCP_URL?.trim()
+      ),
+      client: new EigeniusMcpClient({ url, token }),
+    };
+  };
+
+  app.get("/api/eigenius/status", async (_req, res) => {
+    const { url, configured, client } = resolveEigeniusClient();
+    try {
+      const health = await client.health();
+      res.json({
+        configured,
+        url,
+        healthy: Boolean(health.healthy),
+        version: health.version,
+        layerCount: health.layerCount,
+        resourceCount: health.resourceCount,
+      });
+    } catch (err) {
+      res.json({
+        configured,
+        url,
+        healthy: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  app.get("/api/workspaces/:id/promotions/:promoId/probe-schema", async (req, res) => {
+    const ws = store.getWorkspace(req.params.id);
+    if (!ws) {
+      res.status(404).json({ error: "Workspace not found" });
+      return;
+    }
+    const promo = store
+      .getPromotions(ws.id)
+      .find(p => p.id === req.params.promoId);
+    if (!promo) {
+      res.status(404).json({ error: "Promotion not found" });
+      return;
+    }
+    const { url, client } = resolveEigeniusClient();
+    try {
+      const schema = await introspectPromotionRule(client, promo);
+      res.json({ ...schema, eigeniusUrl: url });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : String(err),
+        eigeniusUrl: url,
+      });
+    }
+  });
+
+  app.post("/api/workspaces/:id/promotions/:promoId/probe", async (req, res) => {
+    const ws = store.getWorkspace(req.params.id);
+    if (!ws) {
+      res.status(404).json({ error: "Workspace not found" });
+      return;
+    }
+    const promo = store
+      .getPromotions(ws.id)
+      .find(p => p.id === req.params.promoId);
+    if (!promo) {
+      res.status(404).json({ error: "Promotion not found" });
+      return;
+    }
+    const body = (req.body || {}) as { args?: Record<string, string> };
+    const { url, client } = resolveEigeniusClient();
+    try {
+      const result = await runEigeniusRuleProbe(client, promo, body.args || {});
+      res.json(result);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : String(err),
+        eigeniusUrl: url,
+      });
+    }
+  });
+
+  app.post("/api/workspaces/:id/promotions/:promoId/guardrails", (req, res) => {
+    const ws = store.getWorkspace(req.params.id);
+    if (!ws) {
+      res.status(404).json({ error: "Workspace not found" });
+      return;
+    }
+    const control = req.body as EigeniusNegativeControl;
+    if (!control?.id || !control?.attemptedClaim || !control?.kernelError) {
+      res.status(400).json({
+        error: "id, attemptedClaim, and kernelError are required",
+      });
+      return;
+    }
+    const updated = store.appendNegativeControl(ws.id, req.params.promoId, {
+      ...control,
+      rejected: true,
+    });
+    if (!updated) {
+      res.status(404).json({ error: "Promotion not found" });
+      return;
+    }
+    bus.emitChange(ws.id, `guardrail_pinned:${control.id}`);
+    res.status(201).json(updated);
+  });
+
   // -------------------------------------------------------------------------
   // Epistemic Code-Mode Scripts (Save & Direct Replay)
   // -------------------------------------------------------------------------
@@ -676,6 +799,8 @@ export function createApp(deps: AppDeps): express.Express {
         googleCloudProject: process.env.GOOGLE_CLOUD_PROJECT || "",
         googleCloudLocation: process.env.GOOGLE_CLOUD_LOCATION || "global",
         awsRegion: process.env.AWS_REGION || "",
+        eigeniusMcpUrl: process.env.EIGENIUS_MCP_URL || "",
+        hasEigeniusToken: Boolean(process.env.EIGENIUS_MCP_TOKEN),
         hasAnthropicKey: Boolean(process.env.ANTHROPIC_API_KEY),
         hasOpenaiKey: Boolean(process.env.OPENAI_API_KEY),
         hasGeminiKey: Boolean(process.env.GOOGLE_API_KEY),
@@ -686,6 +811,18 @@ export function createApp(deps: AppDeps): express.Express {
   app.put("/api/settings", (req, res) => {
     const { envStatus: _ignored, ...incoming } = req.body || {};
     const merged = { ...store.loadSettings(), ...incoming };
+    for (const key of [
+      "googleCloudProject",
+      "eigeniusMcpUrl",
+      "eigeniusMcpToken",
+    ] as const) {
+      if (
+        Object.prototype.hasOwnProperty.call(incoming, key) &&
+        (!incoming[key] || !String(incoming[key]).trim())
+      ) {
+        delete merged[key];
+      }
+    }
     store.saveSettings(merged);
     res.json({
       ...merged,
@@ -693,6 +830,8 @@ export function createApp(deps: AppDeps): express.Express {
         googleCloudProject: process.env.GOOGLE_CLOUD_PROJECT || "",
         googleCloudLocation: process.env.GOOGLE_CLOUD_LOCATION || "global",
         awsRegion: process.env.AWS_REGION || "",
+        eigeniusMcpUrl: process.env.EIGENIUS_MCP_URL || "",
+        hasEigeniusToken: Boolean(process.env.EIGENIUS_MCP_TOKEN),
         hasAnthropicKey: Boolean(process.env.ANTHROPIC_API_KEY),
         hasOpenaiKey: Boolean(process.env.OPENAI_API_KEY),
         hasGeminiKey: Boolean(process.env.GOOGLE_API_KEY),
