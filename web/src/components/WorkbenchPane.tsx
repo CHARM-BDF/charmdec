@@ -18,15 +18,12 @@ import {
   X,
   ChevronDown,
   ChevronUp,
-  Flame,
-  RotateCcw,
 } from "lucide-react";
 import { summarizeLedger } from "../../../core/src/ops.ts";
 import { useWorkspaceStore } from "../stores/workspaceStore.ts";
 import { groupPromotionsByLayer } from "../lib/eigenius-ui.ts";
 import { simulateRetractions } from "../lib/whatif.ts";
 import {
-  analyzeWorkspaceSensitivity,
   buildEpistemicLenses,
   scenariosEqual,
   type WhatIfScenario,
@@ -158,14 +155,6 @@ export default function WorkbenchPane() {
           )
         : null,
     [snapshot, whatIfEvidenceIds, whatIfClaimIds, whatIfAttackIds, whatIfUndercuts]
-  );
-
-  const workspaceSensitivity = useMemo(
-    () =>
-      snapshot && (whatIfMode || whatIfSim?.isActive)
-        ? analyzeWorkspaceSensitivity(snapshot.ledger, snapshot.promotions)
-        : null,
-    [snapshot, whatIfMode, whatIfSim?.isActive]
   );
 
   const epistemicLenses = useMemo(
@@ -644,24 +633,11 @@ export default function WorkbenchPane() {
             degradedClaimItems.length > 0 ||
             cascadedEvidence.length > 0 ||
             invalidatedLayers.length > 0);
-        const topKeystones = workspaceSensitivity?.topKeystones.slice(0, 5) ?? [];
-        const topLevers =
-          workspaceSensitivity?.topReinstatementLevers.slice(0, 4) ?? [];
-        const hasScenarios =
-          epistemicLenses.length > 0 ||
-          topKeystones.length > 0 ||
-          topLevers.length > 0;
+        const hasScenarios = epistemicLenses.length > 0;
         const activePresetLabel =
           epistemicLenses.find(l =>
             scenariosEqual(currentWhatIfScenario, l.scenario)
-          )?.label ??
-          topKeystones.find(k =>
-            scenariosEqual(currentWhatIfScenario, k.scenario)
-          )?.label ??
-          topLevers.find(l =>
-            scenariosEqual(currentWhatIfScenario, l.scenario)
-          )?.label ??
-          null;
+          )?.label ?? null;
         return (
           <div className="px-4 py-1.5 border-b border-amber-200 dark:border-amber-900/70 bg-amber-50/90 dark:bg-amber-950/40 text-[11px]">
             <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -890,7 +866,7 @@ export default function WorkbenchPane() {
                   </>
                 ) : (
                   <span className="text-amber-800/80 dark:text-amber-300/80">
-                    Safe preview — click any node to test dropping it, or pick a scenario.
+                    Safe preview — click any node or attack to test dropping it, or exclude a source.
                   </span>
                 )}
               </div>
@@ -907,136 +883,50 @@ export default function WorkbenchPane() {
                           : "border-amber-300/80 dark:border-amber-800/80 bg-white/90 dark:bg-zinc-900/80 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/60"
                       }`}
                     >
-                      <span>{activePresetLabel ? `Scenario: ${activePresetLabel}` : "Scenarios"}</span>
+                      <span>{activePresetLabel ?? "Exclude source"}</span>
                       <ChevronDown size={11} />
                     </button>
 
                     {scenariosOpen && (
-                      <div className="absolute right-0 mt-1.5 w-72 max-h-96 overflow-y-auto rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-lg z-40 p-1.5 space-y-2 text-[11px]">
-                        {topKeystones.length > 0 && (
-                          <div className="space-y-0.5">
-                            <div className="px-2 py-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-                              <Flame size={10} className="text-rose-500" />
-                              <span>Biggest weak spots</span>
-                            </div>
-                            {topKeystones.map(ks => {
-                              const active = scenariosEqual(
-                                currentWhatIfScenario,
-                                ks.scenario
-                              );
-                              return (
-                                <button
-                                  key={`ks-${ks.kind}-${ks.id}`}
-                                  type="button"
-                                  onClick={() => toggleScenarioPreset(ks.scenario)}
-                                  onMouseEnter={() =>
-                                    setImpactHighlight(ks.brokenClaimIds)
-                                  }
-                                  onMouseLeave={() => setImpactHighlight([])}
-                                  className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left transition-colors ${
-                                    active
-                                      ? "bg-amber-100/90 dark:bg-amber-950/60 text-amber-950 dark:text-amber-100 font-medium"
-                                      : "text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                                  }`}
-                                >
-                                  <span className="inline-flex items-center gap-1.5 min-w-0">
-                                    {active && <Check size={11} className="text-amber-600 shrink-0" />}
-                                    <span className="truncate">
-                                      Drop <strong className="font-mono">{ks.label}</strong>
-                                    </span>
-                                  </span>
-                                  <span className="text-[10px] text-rose-600 dark:text-rose-400 shrink-0">
-                                    breaks {ks.brokenClaimIds.length}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        {topLevers.length > 0 && (
-                          <div className="space-y-0.5 pt-1 border-t border-zinc-100 dark:border-zinc-800">
-                            <div className="px-2 py-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-                              <RotateCcw size={10} className="text-emerald-500" />
-                              <span>Try reinstating</span>
-                            </div>
-                            {topLevers.map(lv => {
-                              const active = scenariosEqual(
-                                currentWhatIfScenario,
-                                lv.scenario
-                              );
-                              return (
-                                <button
-                                  key={`lv-${lv.kind}-${lv.id}`}
-                                  type="button"
-                                  onClick={() => toggleScenarioPreset(lv.scenario)}
-                                  onMouseEnter={() =>
-                                    setImpactHighlight(lv.reinstatedClaimIds)
-                                  }
-                                  onMouseLeave={() => setImpactHighlight([])}
-                                  className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left transition-colors ${
-                                    active
-                                      ? "bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-100 font-medium"
-                                      : "text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                                  }`}
-                                >
-                                  <span className="inline-flex items-center gap-1.5 min-w-0">
-                                    {active && <Check size={11} className="text-emerald-600 shrink-0" />}
-                                    <span className="truncate">
-                                      Drop <strong className="font-mono">{lv.label}</strong>
-                                    </span>
-                                  </span>
-                                  <span className="text-[10px] text-emerald-600 dark:text-emerald-400 shrink-0">
-                                    reinstates {lv.reinstatedClaimIds.length}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        {epistemicLenses.length > 0 && (
-                          <div className="space-y-0.5 pt-1 border-t border-zinc-100 dark:border-zinc-800">
-                            <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-                              Without a source or type
-                            </div>
-                            {epistemicLenses.map(lens => {
-                              const active = scenariosEqual(
-                                currentWhatIfScenario,
-                                lens.scenario
-                              );
-                              return (
-                                <button
-                                  key={lens.id}
-                                  type="button"
-                                  onClick={() => toggleScenarioPreset(lens.scenario)}
-                                  title={lens.description}
-                                  className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left transition-colors ${
-                                    active
-                                      ? "bg-amber-100/90 dark:bg-amber-950/60 text-amber-950 dark:text-amber-100 font-medium"
-                                      : "text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                                  }`}
-                                >
-                                  <span className="inline-flex items-center gap-1.5 min-w-0">
-                                    {active && <Check size={11} className="text-amber-600 shrink-0" />}
-                                    <span className="truncate">{lens.label}</span>
-                                  </span>
-                                  <span
-                                    className={`text-[10px] shrink-0 ${
-                                      lens.brokenClaims > 0
-                                        ? "text-rose-600 dark:text-rose-400"
-                                        : "text-emerald-600 dark:text-emerald-400"
-                                    }`}
-                                  >
-                                    {lens.brokenClaims > 0
-                                      ? `breaks ${lens.brokenClaims}`
-                                      : "no effect"}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
+                      <div className="absolute right-0 mt-1.5 w-64 max-h-80 overflow-y-auto rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-lg z-40 p-1.5 space-y-0.5 text-[11px]">
+                        <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                          Test without a source or type
+                        </div>
+                        {epistemicLenses.map(lens => {
+                          const active = scenariosEqual(
+                            currentWhatIfScenario,
+                            lens.scenario
+                          );
+                          return (
+                            <button
+                              key={lens.id}
+                              type="button"
+                              onClick={() => toggleScenarioPreset(lens.scenario)}
+                              title={lens.description}
+                              className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left transition-colors ${
+                                active
+                                  ? "bg-amber-100/90 dark:bg-amber-950/60 text-amber-950 dark:text-amber-100 font-medium"
+                                  : "text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                              }`}
+                            >
+                              <span className="inline-flex items-center gap-1.5 min-w-0">
+                                {active && <Check size={11} className="text-amber-600 shrink-0" />}
+                                <span className="truncate">{lens.label}</span>
+                              </span>
+                              <span
+                                className={`text-[10px] shrink-0 ${
+                                  lens.brokenClaims > 0
+                                    ? "text-rose-600 dark:text-rose-400"
+                                    : "text-emerald-600 dark:text-emerald-400"
+                                }`}
+                              >
+                                {lens.brokenClaims > 0
+                                  ? `breaks ${lens.brokenClaims}`
+                                  : "no effect"}
+                              </span>
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                   </div>

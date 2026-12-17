@@ -56,7 +56,6 @@ import {
 } from "../lib/proof-ui.ts";
 import AnnotationBar from "./workbench/AnnotationBar.tsx";
 import WhatIfImpactList from "./WhatIfImpactList.tsx";
-import ClaimFragilityPanel from "./ClaimFragilityPanel.tsx";
 import KernelGuardrailsPanel from "./workbench/KernelGuardrailsPanel.tsx";
 import { simulateRetractions } from "../lib/whatif.ts";
 import type {
@@ -1451,9 +1450,6 @@ export default function InspectorDrawer() {
               </div>
             );
           })()}
-
-          {/* Inverse What-If Solver: Minimal Cut-Sets & Reinstatement Paths */}
-          <ClaimFragilityPanel claim={claim} />
 
           {/* Actions: Safe What-If Simulation & Confirmed Retract */}
           {claim.status !== "retracted" && claim.status !== "superseded" && (() => {
