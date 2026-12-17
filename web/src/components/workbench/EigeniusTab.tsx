@@ -15,6 +15,7 @@ import {
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 import {
   buildEigenqlQuery,
+  eigeniusNotebooksUrl,
   formatVerdictLabel,
   groupPromotionsByLayer,
   isVerifiedVerdict,
@@ -27,6 +28,7 @@ import KernelGuardrailsPanel from "./KernelGuardrailsPanel.tsx";
 
 export default function EigeniusTab() {
   const snapshot = useWorkspaceStore(s => s.snapshot);
+  const settings = useWorkspaceStore(s => s.settings);
   const focusClaim = useWorkspaceStore(s => s.focusClaim);
   const focusEvidence = useWorkspaceStore(s => s.focusEvidence);
   const inspectEigeniusLayer = useWorkspaceStore(s => s.inspectEigeniusLayer);
@@ -124,7 +126,7 @@ export default function EigeniusTab() {
           </div>
 
           <a
-            href="http://localhost:8080/notebooks/"
+            href={eigeniusNotebooksUrl(settings)}
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 flex-shrink-0 self-start"

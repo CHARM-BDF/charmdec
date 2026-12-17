@@ -39,6 +39,7 @@ import {
 } from "../lib/epistemic-ui.ts";
 import {
   buildEigenqlQuery,
+  eigeniusNotebooksUrl,
   formatVerdictLabel,
   groupPromotionsByLayer,
   isVerifiedVerdict,
@@ -297,6 +298,7 @@ function sourceLink(sid: string): string | null {
 
 export default function InspectorDrawer() {
   const snapshot = useWorkspaceStore(s => s.snapshot);
+  const settings = useWorkspaceStore(s => s.settings);
   const target = useWorkspaceStore(s => s.inspectorTarget);
   const history = useWorkspaceStore(s => s.inspectorHistory);
   const inspectorBack = useWorkspaceStore(s => s.inspectorBack);
@@ -2138,7 +2140,7 @@ export default function InspectorDrawer() {
                 Open Eigenius Tab →
               </button>
               <a
-                href="http://localhost:8080/notebooks/"
+                href={eigeniusNotebooksUrl(settings)}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800"
