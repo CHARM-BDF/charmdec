@@ -761,7 +761,6 @@ export default function ProofsTab() {
   const whatIfAttackIds = useWorkspaceStore(s => s.whatIfAttackIds);
   const whatIfUndercuts = useWorkspaceStore(s => s.whatIfUndercuts);
   const whatIfMode = useWorkspaceStore(s => s.whatIfMode);
-  const setWhatIfMode = useWorkspaceStore(s => s.setWhatIfMode);
   const toggleWhatIfEvidence = useWorkspaceStore(s => s.toggleWhatIfEvidence);
   const toggleWhatIfClaim = useWorkspaceStore(s => s.toggleWhatIfClaim);
   const toggleWhatIfAttack = useWorkspaceStore(s => s.toggleWhatIfAttack);
@@ -880,9 +879,9 @@ export default function ProofsTab() {
   return (
     <div className="h-full overflow-y-auto bg-white dark:bg-zinc-950">
       <div className="max-w-7xl mx-auto px-6 py-7 space-y-12">
-        {/* Top bar: Clean view switcher (Dispute Trees vs Gentzen Derivations) + What-If Mode Toggle */}
-        <div className="flex items-center justify-between gap-3 flex-wrap -mb-4">
-          {disputeRoots.length > 0 ? (
+        {/* Top bar: Clean view switcher (Dispute Trees vs Gentzen Derivations) */}
+        {disputeRoots.length > 0 && (
+          <div className="flex items-center justify-between gap-3 flex-wrap -mb-4">
             <div className="inline-flex items-center rounded-lg bg-zinc-100/90 dark:bg-zinc-800/80 p-0.5 text-[11px]">
               <button
                 type="button"
@@ -925,24 +924,8 @@ export default function ProofsTab() {
                 </span>
               </button>
             </div>
-          ) : (
-            <div />
-          )}
-
-          <button
-            type="button"
-            onClick={() => setWhatIfMode(!whatIfMode)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors shrink-0 ${
-              whatIfMode
-                ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
-                : "border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-900"
-            }`}
-            title="Click any claim, attack edge, or 'Test undercut' to run bidirectional What-If simulation without modifying the ledger"
-          >
-            <FlaskConical size={12} />
-            <span>{whatIfMode ? "What-If Mode: On" : "What-If Mode"}</span>
-          </button>
-        </div>
+          </div>
+        )}
 
         {/* ASPIC+ / Dung Dispute Trees (PRO / CON / Reinstatement) */}
         {disputeRoots.length > 0 &&

@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   Database,
   ArrowUpRight,
+  FlaskConical,
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 import {
@@ -20,14 +21,34 @@ import {
   verdictBadgeStyle,
 } from "../../lib/eigenius-ui.ts";
 import { KIND_BADGE, STATUS_BADGE, statusLabel } from "../../lib/epistemic-ui.ts";
+import { simulateRetractions } from "../../lib/whatif.ts";
 
 export default function EigeniusTab() {
   const snapshot = useWorkspaceStore(s => s.snapshot);
   const focusClaim = useWorkspaceStore(s => s.focusClaim);
   const focusEvidence = useWorkspaceStore(s => s.focusEvidence);
   const inspectEigeniusLayer = useWorkspaceStore(s => s.inspectEigeniusLayer);
+  const whatIfEvidenceIds = useWorkspaceStore(s => s.whatIfEvidenceIds);
+  const whatIfClaimIds = useWorkspaceStore(s => s.whatIfClaimIds);
+  const whatIfAttackIds = useWorkspaceStore(s => s.whatIfAttackIds);
+  const whatIfUndercuts = useWorkspaceStore(s => s.whatIfUndercuts);
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const whatIfSim = useMemo(
+    () =>
+      snapshot
+        ? simulateRetractions(
+            snapshot.ledger,
+            snapshot.promotions,
+            whatIfEvidenceIds,
+            whatIfClaimIds,
+            whatIfAttackIds,
+            whatIfUndercuts
+          )
+        : null,
+    [snapshot, whatIfEvidenceIds, whatIfClaimIds, whatIfAttackIds, whatIfUndercuts]
+  );
 
   const copyText = (key: string, value: string) => {
     navigator.clipboard?.writeText(value);
@@ -182,14 +203,19 @@ export default function EigeniusTab() {
               const claimEntries = layer.entries.filter(e => e.targetType === "claim");
               const evEntries = layer.entries.filter(e => e.targetType === "evidence");
               const verified = isVerifiedVerdict(layer.topVerdict);
+              const isLayerInvalidated = Boolean(
+                whatIfSim?.isActive && whatIfSim.invalidatedLayerIds.has(layer.layerId)
+              );
 
               return (
                 <div
                   key={layer.layerId}
                   className={`rounded-2xl border bg-white dark:bg-zinc-900/70 shadow-sm overflow-hidden ${
-                    verified
-                      ? "border-emerald-200 dark:border-emerald-900/80"
-                      : "border-zinc-200 dark:border-zinc-800"
+                    isLayerInvalidated
+                      ? "border-dashed border-rose-400 dark:border-rose-700 ring-2 ring-rose-500/30"
+                      : verified
+                        ? "border-emerald-200 dark:border-emerald-900/80"
+                        : "border-zinc-200 dark:border-zinc-800"
                   }`}
                 >
                   {/* Layer Card Header */}
@@ -199,9 +225,11 @@ export default function EigeniusTab() {
                         <Layers
                           size={13}
                           className={
-                            verified
-                              ? "text-emerald-600 dark:text-emerald-400"
-                              : "text-indigo-600 dark:text-indigo-400"
+                            isLayerInvalidated
+                              ? "text-rose-600 dark:text-rose-400"
+                              : verified
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : "text-indigo-600 dark:text-indigo-400"
                           }
                         />
                         {layer.branch}
@@ -211,6 +239,12 @@ export default function EigeniusTab() {
                       >
                         {formatVerdictLabel(layer.topVerdict)}
                       </span>
+                      {isLayerInvalidated && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-rose-600 text-white">
+                          <FlaskConical size={10} />
+                          What-If Invalidated
+                        </span>
+                      )}
                       <button
                         type="button"
                         onClick={() => copyText(`id:${layer.layerId}`, layer.layerId)}
@@ -253,24 +287,44 @@ export default function EigeniusTab() {
                           {claimEntries.map(entry => {
                             const cid = Number(entry.targetId);
                             const claim = claimsById.get(cid);
+                            const simBroken = Boolean(
+                              whatIfSim?.isActive && whatIfSim.brokenClaimIds.has(cid)
+                            );
+                            const simReinstated = Boolean(
+                              whatIfSim?.isActive && whatIfSim.reinstatedClaimIds.has(cid)
+                            );
                             return (
                               <button
                                 key={entry.id}
                                 type="button"
                                 onClick={() => focusClaim(cid, false)}
-                                className="w-full text-left px-3 py-2.5 hover:bg-zinc-50 dark:hover:bg-zinc-800/60 transition-colors flex items-start justify-between gap-3"
+                                className={`w-full text-left px-3 py-2.5 transition-colors flex items-start justify-between gap-3 ${
+                                  simBroken
+                                    ? "bg-rose-50/70 dark:bg-rose-950/25 hover:bg-rose-50 dark:hover:bg-rose-950/35"
+                                    : simReinstated
+                                      ? "bg-emerald-50/60 dark:bg-emerald-950/20 hover:bg-emerald-50"
+                                      : "hover:bg-zinc-50 dark:hover:bg-zinc-800/60"
+                                }`}
                               >
                                 <div className="min-w-0 space-y-1">
                                   <div className="flex items-center gap-1.5 flex-wrap">
                                     <CheckCircle2
                                       size={12}
                                       className={
-                                        isVerifiedVerdict(entry.verdict)
-                                          ? "text-emerald-500"
-                                          : "text-indigo-500"
+                                        simBroken
+                                          ? "text-rose-500"
+                                          : isVerifiedVerdict(entry.verdict)
+                                            ? "text-emerald-500"
+                                            : "text-indigo-500"
                                       }
                                     />
-                                    <span className="font-mono text-xs font-bold text-zinc-900 dark:text-zinc-100">
+                                    <span
+                                      className={`font-mono text-xs font-bold ${
+                                        simBroken
+                                          ? "text-rose-700 dark:text-rose-300 line-through"
+                                          : "text-zinc-900 dark:text-zinc-100"
+                                      }`}
+                                    >
                                       {claim ? claim.label : `C${cid + 1}`}
                                     </span>
                                     {claim && (
@@ -278,6 +332,16 @@ export default function EigeniusTab() {
                                         className={`text-[9px] font-semibold uppercase px-1.5 py-0.2 rounded ${KIND_BADGE[claim.effectiveKind]}`}
                                       >
                                         {claim.effectiveKind}
+                                      </span>
+                                    )}
+                                    {simBroken && (
+                                      <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded bg-rose-600 text-white">
+                                        breaks
+                                      </span>
+                                    )}
+                                    {simReinstated && (
+                                      <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded bg-emerald-600 text-white">
+                                        ↑ reinstated
                                       </span>
                                     )}
                                     <span className="font-mono text-[10px] text-zinc-400 truncate max-w-[320px]">
@@ -312,16 +376,32 @@ export default function EigeniusTab() {
                           {evEntries.map(entry => {
                             const eid = Number(entry.targetId);
                             const ev = evById.get(eid);
+                            const simEvBroken = Boolean(
+                              whatIfSim?.isActive && whatIfSim.brokenEvidenceIds.has(eid)
+                            );
                             return (
                               <button
                                 key={entry.id}
                                 type="button"
                                 onClick={() => focusEvidence(eid, null)}
                                 title={entry.resourceIri}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900 hover:border-indigo-400 text-xs transition-colors"
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs transition-colors ${
+                                  simEvBroken
+                                    ? "border-dashed border-rose-400 dark:border-rose-700 bg-rose-50/70 dark:bg-rose-950/30"
+                                    : "border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900 hover:border-indigo-400"
+                                }`}
                               >
-                                <Database size={11} className="text-indigo-500" />
-                                <span className="font-mono font-bold text-zinc-800 dark:text-zinc-100">
+                                <Database
+                                  size={11}
+                                  className={simEvBroken ? "text-rose-500" : "text-indigo-500"}
+                                />
+                                <span
+                                  className={`font-mono font-bold ${
+                                    simEvBroken
+                                      ? "text-rose-700 dark:text-rose-300 line-through"
+                                      : "text-zinc-800 dark:text-zinc-100"
+                                  }`}
+                                >
                                   {ev ? ev.label : `E${eid + 1}`}
                                 </span>
                                 {ev && (

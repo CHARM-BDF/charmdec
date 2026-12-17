@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Table2,
   Grid3X3,
@@ -14,10 +14,15 @@ import {
   Radio,
   Sparkles,
   MessageSquarePlus,
+  FlaskConical,
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 import { STATUS_BADGE } from "../../lib/epistemic-ui.ts";
 import { formatCompactValue } from "../../lib/script-params.ts";
+import {
+  simulateRetractions,
+  type WhatIfSimulation,
+} from "../../lib/whatif.ts";
 import AnnotationBar from "./AnnotationBar.tsx";
 import type {
   BriefViewSpec,
@@ -69,28 +74,65 @@ const MATRIX_CELL_STYLE: Record<MatrixCellSpec["polarity"], string> = {
     "bg-zinc-50/80 border-dashed border-zinc-200 text-zinc-500 dark:bg-zinc-900/40 dark:border-zinc-800 dark:text-zinc-400",
 };
 
-function isBackingBroken(
+interface BackingState {
+  broken: boolean;
+  whatIfBroken: boolean;
+  degraded: boolean;
+  reinstated: boolean;
+}
+
+function getBackingState(
   evidenceIds: number[] | undefined,
   claimIds: number[] | undefined,
   evById: Map<number, HydratedEvidence>,
-  claimById: Map<number, HydratedClaim>
-): boolean {
+  claimById: Map<number, HydratedClaim>,
+  whatIfSim: WhatIfSimulation | null
+): BackingState {
+  let broken = false;
+  let whatIfBroken = false;
+  let degraded = false;
+  let reinstated = false;
+
   for (const id of evidenceIds || []) {
     const ev = evById.get(id);
-    if (!ev || ev.status === "error" || ev.status === "retracted") return true;
+    const baseBroken = !ev || ev.status === "error" || ev.status === "retracted";
+    const simBroken = Boolean(whatIfSim?.isActive && whatIfSim.brokenEvidenceIds.has(id));
+    if (baseBroken || simBroken) {
+      broken = true;
+      if (!baseBroken && simBroken) whatIfBroken = true;
+    }
   }
   for (const id of claimIds || []) {
     const c = claimById.get(id);
-    if (
+    const effectiveStatus =
+      whatIfSim?.isActive
+        ? whatIfSim.simulatedClaimStatus.get(id) ?? c?.status
+        : c?.status;
+    const isEffectiveBroken =
+      !c ||
+      effectiveStatus === "rejected" ||
+      effectiveStatus === "premise_failed" ||
+      effectiveStatus === "retracted" ||
+      effectiveStatus === "defeated";
+    const isBaseBroken =
       !c ||
       c.status === "rejected" ||
       c.status === "premise_failed" ||
-      c.status === "retracted"
-    ) {
-      return true;
+      c.status === "retracted" ||
+      c.status === "defeated";
+
+    if (isEffectiveBroken) {
+      broken = true;
+      if (!isBaseBroken) whatIfBroken = true;
+    }
+    if (whatIfSim?.isActive && whatIfSim.degradedClaimIds.has(id)) {
+      degraded = true;
+    }
+    if (whatIfSim?.isActive && whatIfSim.reinstatedClaimIds.has(id)) {
+      reinstated = true;
     }
   }
-  return false;
+  return { broken, whatIfBroken, degraded, reinstated };
 }
 
 function BackingChips({
@@ -98,6 +140,7 @@ function BackingChips({
   claimIds,
   evById,
   claimById,
+  whatIfSim,
   onFocusEvidence,
   onFocusClaim,
   mutedGap = false,
@@ -106,6 +149,7 @@ function BackingChips({
   claimIds?: number[];
   evById: Map<number, HydratedEvidence>;
   claimById: Map<number, HydratedClaim>;
+  whatIfSim: WhatIfSimulation | null;
   onFocusEvidence: (id: number) => void;
   onFocusClaim: (id: number) => void;
   mutedGap?: boolean;
@@ -118,8 +162,18 @@ function BackingChips({
     <div className="flex items-center gap-1 flex-wrap">
       {(claimIds || []).map(cid => {
         const c = claimById.get(cid);
-        const cls = c
-          ? STATUS_BADGE[c.status]
+        const effectiveStatus =
+          whatIfSim?.isActive
+            ? whatIfSim.simulatedClaimStatus.get(cid) ?? c?.status
+            : c?.status;
+        const simBroken = Boolean(
+          whatIfSim?.isActive && whatIfSim.brokenClaimIds.has(cid)
+        );
+        const simReinstated = Boolean(
+          whatIfSim?.isActive && whatIfSim.reinstatedClaimIds.has(cid)
+        );
+        const cls = effectiveStatus
+          ? STATUS_BADGE[effectiveStatus]
           : "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300";
         return (
           <button
@@ -128,18 +182,34 @@ function BackingChips({
             onClick={() => onFocusClaim(cid)}
             title={
               c
-                ? `Click to inspect ${c.label}: ${c.meta.statement}`
+                ? `Click to inspect ${c.label}: ${c.meta.statement}${
+                    simReinstated
+                      ? ` (What-If: reinstated → ${effectiveStatus})`
+                      : simBroken
+                        ? ` (What-If: breaks → ${effectiveStatus})`
+                        : ""
+                  }`
                 : `Missing claim C${cid + 1}`
             }
-            className={`px-1.5 py-0.2 rounded font-mono text-[10px] font-semibold hover:brightness-95 transition ${cls}`}
+            className={`px-1.5 py-0.2 rounded font-mono text-[10px] font-semibold hover:brightness-95 transition ${cls} ${
+              simBroken
+                ? "line-through ring-1 ring-rose-400"
+                : simReinstated
+                  ? "ring-1 ring-emerald-500"
+                  : ""
+            }`}
           >
-            C{cid + 1}
+            {simReinstated ? "↑ " : ""}C{cid + 1}
           </button>
         );
       })}
       {(evidenceIds || []).map(eid => {
         const ev = evById.get(eid);
-        const broken = !ev || ev.status === "error" || ev.status === "retracted";
+        const simBroken = Boolean(
+          whatIfSim?.isActive && whatIfSim.brokenEvidenceIds.has(eid)
+        );
+        const broken =
+          !ev || ev.status === "error" || ev.status === "retracted" || simBroken;
         return (
           <button
             key={`e-${eid}`}
@@ -147,7 +217,9 @@ function BackingChips({
             onClick={() => onFocusEvidence(eid)}
             title={
               ev
-                ? `Click to inspect ${ev.label} · ${ev.meta.toolName} (${ev.status})`
+                ? `Click to inspect ${ev.label} · ${ev.meta.toolName} (${
+                    simBroken ? "retracted in What-If" : ev.status
+                  })`
                 : `Missing evidence E${eid + 1}`
             }
             className={`px-1.5 py-0.2 rounded font-mono text-[10px] font-semibold transition ${
@@ -170,12 +242,14 @@ function TableViewRenderer({
   spec,
   evById,
   claimById,
+  whatIfSim,
   onFocusEvidence,
   onFocusClaim,
 }: {
   spec: TableViewSpec;
   evById: Map<number, HydratedEvidence>;
   claimById: Map<number, HydratedClaim>;
+  whatIfSim: WhatIfSimulation | null;
   onFocusEvidence: (id: number) => void;
   onFocusClaim: (id: number) => void;
 }) {
@@ -236,11 +310,12 @@ function TableViewRenderer({
         </thead>
         <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
           {rows.map((row, idx) => {
-            const broken = isBackingBroken(
+            const { broken, whatIfBroken, degraded, reinstated } = getBackingState(
               row.evidenceIds,
               row.claimIds,
               evById,
-              claimById
+              claimById,
+              whatIfSim
             );
             return (
               <tr
@@ -248,7 +323,11 @@ function TableViewRenderer({
                 className={
                   broken
                     ? "bg-rose-50/60 dark:bg-rose-950/20 opacity-80"
-                    : "hover:bg-zinc-50/70 dark:hover:bg-zinc-900/40"
+                    : reinstated
+                      ? "bg-emerald-50/60 dark:bg-emerald-950/20"
+                      : degraded
+                        ? "bg-amber-50/50 dark:bg-amber-950/15"
+                        : "hover:bg-zinc-50/70 dark:hover:bg-zinc-900/40"
                 }
               >
                 {(spec.columns || []).map(col => {
@@ -277,13 +356,24 @@ function TableViewRenderer({
                       claimIds={row.claimIds}
                       evById={evById}
                       claimById={claimById}
+                      whatIfSim={whatIfSim}
                       onFocusEvidence={onFocusEvidence}
                       onFocusClaim={onFocusClaim}
                     />
                     {broken && (
                       <span className="inline-flex items-center gap-0.5 text-[9px] font-semibold uppercase px-1.5 py-0.2 rounded bg-rose-600 text-white">
-                        <AlertTriangle size={9} />
-                        broken
+                        {whatIfBroken ? <FlaskConical size={9} /> : <AlertTriangle size={9} />}
+                        {whatIfBroken ? "what-if broken" : "broken"}
+                      </span>
+                    )}
+                    {!broken && reinstated && (
+                      <span className="inline-flex items-center gap-0.5 text-[9px] font-semibold uppercase px-1.5 py-0.2 rounded bg-emerald-600 text-white">
+                        ↑ reinstated
+                      </span>
+                    )}
+                    {!broken && !reinstated && degraded && (
+                      <span className="inline-flex items-center gap-0.5 text-[9px] font-semibold uppercase px-1.5 py-0.2 rounded bg-amber-500 text-white">
+                        backup path
                       </span>
                     )}
                   </div>
@@ -306,12 +396,14 @@ function MatrixViewRenderer({
   spec,
   evById,
   claimById,
+  whatIfSim,
   onFocusEvidence,
   onFocusClaim,
 }: {
   spec: MatrixViewSpec;
   evById: Map<number, HydratedEvidence>;
   claimById: Map<number, HydratedClaim>;
+  whatIfSim: WhatIfSimulation | null;
   onFocusEvidence: (id: number) => void;
   onFocusClaim: (id: number) => void;
 }) {
@@ -362,28 +454,47 @@ function MatrixViewRenderer({
                 }
                 // Gap cells are expected to point at failed/empty queries — don't scream "broken" on them!
                 const isGap = cell.polarity === "gap";
-                const broken =
-                  !isGap &&
-                  isBackingBroken(
-                    cell.evidenceIds,
-                    cell.claimIds,
-                    evById,
-                    claimById
-                  );
+                const backing = isGap
+                  ? { broken: false, whatIfBroken: false, degraded: false, reinstated: false }
+                  : getBackingState(
+                      cell.evidenceIds,
+                      cell.claimIds,
+                      evById,
+                      claimById,
+                      whatIfSim
+                    );
                 return (
                   <td
                     key={col}
                     className={`px-3 py-2.5 align-top rounded-xl border min-w-[155px] ${
                       MATRIX_CELL_STYLE[cell.polarity]
-                    } ${broken ? "ring-2 ring-rose-500/70 opacity-75" : ""}`}
+                    } ${
+                      backing.broken
+                        ? "ring-2 ring-rose-500/70 opacity-75 border-dashed"
+                        : backing.reinstated
+                          ? "ring-2 ring-emerald-500/70"
+                          : backing.degraded
+                            ? "ring-1 ring-amber-400/80 border-dashed"
+                            : ""
+                    }`}
                   >
                     <div className="flex items-center justify-between gap-1 mb-1">
                       <span className="text-[9px] font-semibold uppercase tracking-wider opacity-70">
                         {cell.polarity}
                       </span>
-                      {broken && (
+                      {backing.broken && (
                         <span className="text-[9px] font-bold uppercase px-1 rounded bg-rose-600 text-white">
-                          broken
+                          {backing.whatIfBroken ? "what-if broken" : "broken"}
+                        </span>
+                      )}
+                      {!backing.broken && backing.reinstated && (
+                        <span className="text-[9px] font-bold uppercase px-1 rounded bg-emerald-600 text-white">
+                          ↑ reinstated
+                        </span>
+                      )}
+                      {!backing.broken && !backing.reinstated && backing.degraded && (
+                        <span className="text-[9px] font-bold uppercase px-1 rounded bg-amber-500 text-white">
+                          backup
                         </span>
                       )}
                     </div>
@@ -395,6 +506,7 @@ function MatrixViewRenderer({
                       claimIds={cell.claimIds}
                       evById={evById}
                       claimById={claimById}
+                      whatIfSim={whatIfSim}
                       onFocusEvidence={onFocusEvidence}
                       onFocusClaim={onFocusClaim}
                       mutedGap={isGap}
@@ -414,6 +526,7 @@ function BriefViewRenderer({
   spec,
   evById,
   claimById,
+  whatIfSim,
   autoErrorEvidence,
   onFocusEvidence,
   onFocusClaim,
@@ -421,6 +534,7 @@ function BriefViewRenderer({
   spec: BriefViewSpec;
   evById: Map<number, HydratedEvidence>;
   claimById: Map<number, HydratedClaim>;
+  whatIfSim: WhatIfSimulation | null;
   autoErrorEvidence: HydratedEvidence[];
   onFocusEvidence: (id: number) => void;
   onFocusClaim: (id: number) => void;
@@ -438,22 +552,42 @@ function BriefViewRenderer({
   return (
     <div className="space-y-5 max-w-3xl">
       {(spec.sections || []).map((sec, idx) => {
-        const broken = isBackingBroken(
+        const { broken, whatIfBroken, degraded, reinstated } = getBackingState(
           sec.evidenceIds,
           sec.claimIds,
           evById,
-          claimById
+          claimById,
+          whatIfSim
         );
         return (
-          <section key={idx} className="space-y-2">
+          <section
+            key={idx}
+            className={`space-y-2 rounded-xl transition-colors ${
+              whatIfBroken
+                ? "p-3 -mx-3 border border-dashed border-rose-300 dark:border-rose-800 bg-rose-50/40 dark:bg-rose-950/20"
+                : reinstated
+                  ? "p-3 -mx-3 border border-emerald-300 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20"
+                  : ""
+            }`}
+          >
             <div className="flex items-center gap-2 flex-wrap">
               <h4 className="text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">
                 {sec.heading}
               </h4>
               {broken && (
                 <span className="inline-flex items-center gap-1 text-[9px] font-semibold uppercase px-1.5 py-0.5 rounded bg-rose-600 text-white">
-                  <AlertTriangle size={9} />
-                  broken backing
+                  {whatIfBroken ? <FlaskConical size={9} /> : <AlertTriangle size={9} />}
+                  {whatIfBroken ? "what-if broken backing" : "broken backing"}
+                </span>
+              )}
+              {!broken && reinstated && (
+                <span className="inline-flex items-center gap-1 text-[9px] font-semibold uppercase px-1.5 py-0.5 rounded bg-emerald-600 text-white">
+                  ↑ reinstated
+                </span>
+              )}
+              {!broken && !reinstated && degraded && (
+                <span className="inline-flex items-center gap-1 text-[9px] font-semibold uppercase px-1.5 py-0.5 rounded bg-amber-500 text-white">
+                  backup path
                 </span>
               )}
             </div>
@@ -465,6 +599,7 @@ function BriefViewRenderer({
               claimIds={sec.claimIds}
               evById={evById}
               claimById={claimById}
+              whatIfSim={whatIfSim}
               onFocusEvidence={onFocusEvidence}
               onFocusClaim={onFocusClaim}
             />
@@ -530,12 +665,14 @@ function ChartViewRenderer({
   spec,
   evById,
   claimById,
+  whatIfSim,
   onFocusEvidence,
   onFocusClaim,
 }: {
   spec: ChartViewSpec;
   evById: Map<number, HydratedEvidence>;
   claimById: Map<number, HydratedClaim>;
+  whatIfSim: WhatIfSimulation | null;
   onFocusEvidence: (id: number) => void;
   onFocusClaim: (id: number) => void;
 }) {
@@ -552,6 +689,7 @@ function ChartViewRenderer({
           claimIds={spec.claimIds}
           evById={evById}
           claimById={claimById}
+          whatIfSim={whatIfSim}
           onFocusEvidence={onFocusEvidence}
           onFocusClaim={onFocusClaim}
         />
@@ -575,7 +713,13 @@ function ChartViewRenderer({
           const pct = Math.min(100, (Math.abs(Number(d.value) || 0) / maxVal) * 100);
           const evIds = typeof d.evidenceId === "number" ? [d.evidenceId] : [];
           const clIds = typeof d.claimId === "number" ? [d.claimId] : [];
-          const broken = isBackingBroken(evIds, clIds, evById, claimById);
+          const { broken, reinstated } = getBackingState(
+            evIds,
+            clIds,
+            evById,
+            claimById,
+            whatIfSim
+          );
 
           return (
             <div key={idx} className={`space-y-1 ${broken ? "opacity-65" : ""}`}>
@@ -594,6 +738,7 @@ function ChartViewRenderer({
                     claimIds={clIds}
                     evById={evById}
                     claimById={claimById}
+                    whatIfSim={whatIfSim}
                     onFocusEvidence={onFocusEvidence}
                     onFocusClaim={onFocusClaim}
                   />
@@ -607,7 +752,9 @@ function ChartViewRenderer({
                   className={`h-full rounded-full transition-all ${
                     broken
                       ? "bg-rose-500"
-                      : "bg-gradient-to-r from-emerald-500 to-teal-500"
+                      : reinstated
+                        ? "bg-emerald-500"
+                        : "bg-gradient-to-r from-emerald-500 to-teal-500"
                   }`}
                   style={{ width: `${Math.max(2, pct)}%` }}
                 />
@@ -621,6 +768,7 @@ function ChartViewRenderer({
         claimIds={spec.claimIds}
         evById={evById}
         claimById={claimById}
+        whatIfSim={whatIfSim}
         onFocusEvidence={onFocusEvidence}
         onFocusClaim={onFocusClaim}
       />
@@ -729,9 +877,28 @@ export default function CanvasTab() {
   const setChatDrawerOpen = useWorkspaceStore(s => s.setChatDrawerOpen);
   const activeViewId = useWorkspaceStore(s => s.canvasActiveViewId);
   const setActiveViewId = useWorkspaceStore(s => s.setCanvasActiveViewId);
+  const whatIfEvidenceIds = useWorkspaceStore(s => s.whatIfEvidenceIds);
+  const whatIfClaimIds = useWorkspaceStore(s => s.whatIfClaimIds);
+  const whatIfAttackIds = useWorkspaceStore(s => s.whatIfAttackIds);
+  const whatIfUndercuts = useWorkspaceStore(s => s.whatIfUndercuts);
 
   const [openFeedbackViewIds, setOpenFeedbackViewIds] = useState<Record<string, boolean>>({});
   const [workspaceNotesOpen, setWorkspaceNotesOpen] = useState(false);
+
+  const whatIfSim = useMemo(
+    () =>
+      snapshot
+        ? simulateRetractions(
+            snapshot.ledger,
+            snapshot.promotions,
+            whatIfEvidenceIds,
+            whatIfClaimIds,
+            whatIfAttackIds,
+            whatIfUndercuts
+          )
+        : null,
+    [snapshot, whatIfEvidenceIds, whatIfClaimIds, whatIfAttackIds, whatIfUndercuts]
+  );
 
   if (!snapshot) return null;
 
@@ -783,6 +950,7 @@ export default function CanvasTab() {
             spec={view.spec as TableViewSpec}
             evById={evById}
             claimById={claimById}
+            whatIfSim={whatIfSim}
             onFocusEvidence={id => focusEvidence(id, null)}
             onFocusClaim={id => focusClaim(id, false)}
           />
@@ -793,6 +961,7 @@ export default function CanvasTab() {
             spec={view.spec as MatrixViewSpec}
             evById={evById}
             claimById={claimById}
+            whatIfSim={whatIfSim}
             onFocusEvidence={id => focusEvidence(id, null)}
             onFocusClaim={id => focusClaim(id, false)}
           />
@@ -803,6 +972,7 @@ export default function CanvasTab() {
             spec={view.spec as BriefViewSpec}
             evById={evById}
             claimById={claimById}
+            whatIfSim={whatIfSim}
             autoErrorEvidence={autoErrorEvidence}
             onFocusEvidence={id => focusEvidence(id, null)}
             onFocusClaim={id => focusClaim(id, false)}
@@ -814,6 +984,7 @@ export default function CanvasTab() {
             spec={view.spec as ChartViewSpec}
             evById={evById}
             claimById={claimById}
+            whatIfSim={whatIfSim}
             onFocusEvidence={id => focusEvidence(id, null)}
             onFocusClaim={id => focusClaim(id, false)}
           />

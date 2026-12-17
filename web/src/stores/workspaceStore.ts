@@ -29,6 +29,7 @@ import type {
   WorkspaceSnapshot,
 } from "../types.ts";
 import type { HypotheticalUndercut } from "../lib/whatif.ts";
+import type { WhatIfScenario } from "../lib/whatif-analysis.ts";
 import {
   DEFAULT_SHAREABLE_VIEW_STATE,
   buildShareUrl,
@@ -252,6 +253,7 @@ interface AppState {
   toggleWhatIfClaim: (claimId: number) => void;
   toggleWhatIfAttack: (attackId: number) => void;
   toggleWhatIfUndercut: (targetClaimId: number, targetGroupIdx?: number | null) => void;
+  applyWhatIfScenario: (scenario: WhatIfScenario) => void;
   setWhatIfMode: (on: boolean) => void;
   clearWhatIf: () => void;
   setShowSuperseded: (show: boolean) => void;
@@ -1010,6 +1012,24 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
           : [...s.whatIfUndercuts, { targetClaimId, targetGroupIdx }],
         impactHighlightClaimIds: [],
       };
+    }),
+  applyWhatIfScenario: scenario =>
+    set({
+      whatIfEvidenceIds: Array.from(new Set(scenario.evidenceIds)).sort(
+        (a, b) => a - b
+      ),
+      whatIfClaimIds: Array.from(new Set(scenario.claimIds)).sort(
+        (a, b) => a - b
+      ),
+      whatIfAttackIds: Array.from(new Set(scenario.attackIds)).sort(
+        (a, b) => a - b
+      ),
+      whatIfUndercuts: scenario.undercuts.map(u => ({
+        targetClaimId: u.targetClaimId,
+        targetGroupIdx: u.targetGroupIdx ?? null,
+      })),
+      whatIfMode: true,
+      impactHighlightClaimIds: [],
     }),
   setWhatIfMode: on => set({ whatIfMode: on }),
   clearWhatIf: () =>

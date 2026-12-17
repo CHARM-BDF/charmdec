@@ -21,7 +21,6 @@ import {
   Ban,
   History,
   Layers,
-  FlaskConical,
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 import {
@@ -167,7 +166,6 @@ export default function EvidenceGraph() {
   const whatIfAttackIds = useWorkspaceStore(s => s.whatIfAttackIds);
   const whatIfUndercuts = useWorkspaceStore(s => s.whatIfUndercuts);
   const whatIfMode = useWorkspaceStore(s => s.whatIfMode);
-  const setWhatIfMode = useWorkspaceStore(s => s.setWhatIfMode);
   const toggleWhatIfEvidence = useWorkspaceStore(s => s.toggleWhatIfEvidence);
   const toggleWhatIfClaim = useWorkspaceStore(s => s.toggleWhatIfClaim);
   const toggleWhatIfAttack = useWorkspaceStore(s => s.toggleWhatIfAttack);
@@ -970,19 +968,6 @@ export default function EvidenceGraph() {
     <div className="relative h-full w-full overflow-hidden select-none bg-[radial-gradient(#e4e4e7_1px,transparent_1px)] dark:bg-[radial-gradient(#27272a_1px,transparent_1px)] [background-size:20px_20px]">
       {/* Calm Floating Filter Bar (top-left) */}
       <div className="absolute top-3 left-3 z-20 flex items-center gap-1.5 flex-wrap">
-        <button
-          type="button"
-          onClick={() => setWhatIfMode(!whatIfMode)}
-          title="Click any evidence or claim node to simulate retraction without modifying the ledger"
-          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border shadow-sm backdrop-blur transition-colors ${
-            whatIfMode
-              ? "bg-amber-50/95 border-amber-400 text-amber-900 dark:bg-amber-950/90 dark:border-amber-700 dark:text-amber-200"
-              : "bg-white/90 border-zinc-200 text-zinc-600 hover:text-zinc-900 dark:bg-zinc-900/90 dark:border-zinc-700 dark:text-zinc-300"
-          }`}
-        >
-          <FlaskConical size={12} />
-          <span>{whatIfMode ? "What-If: On" : "What-If"}</span>
-        </button>
         {failedOrEmptyCount > 0 && validEvidenceCount > 0 && (
           <button
             type="button"
