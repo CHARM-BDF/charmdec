@@ -811,6 +811,18 @@ export function createApp(deps: AppDeps): express.Express {
   app.put("/api/settings", (req, res) => {
     const { envStatus: _ignored, ...incoming } = req.body || {};
     const merged = { ...store.loadSettings(), ...incoming };
+    for (const key of [
+      "googleCloudProject",
+      "eigeniusMcpUrl",
+      "eigeniusMcpToken",
+    ] as const) {
+      if (
+        Object.prototype.hasOwnProperty.call(incoming, key) &&
+        (!incoming[key] || !String(incoming[key]).trim())
+      ) {
+        delete merged[key];
+      }
+    }
     store.saveSettings(merged);
     res.json({
       ...merged,

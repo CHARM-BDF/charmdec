@@ -63,10 +63,10 @@ export default function SettingsModal() {
       model,
       theme,
       apiKeys: nextKeys,
-      googleCloudProject: gcpProject.trim() || undefined,
+      googleCloudProject: gcpProject.trim(),
       googleCloudLocation: gcpLocation.trim() || "global",
-      eigeniusMcpUrl: eigeniusMcpUrl.trim() || undefined,
-      eigeniusMcpToken: eigeniusMcpToken.trim() || undefined,
+      eigeniusMcpUrl: eigeniusMcpUrl.trim(),
+      eigeniusMcpToken: eigeniusMcpToken.trim(),
     });
     setOpen(false);
   };
