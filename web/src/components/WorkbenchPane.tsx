@@ -18,11 +18,19 @@ import {
   X,
   ChevronDown,
   ChevronUp,
+  Flame,
+  RotateCcw,
 } from "lucide-react";
 import { summarizeLedger } from "../../../core/src/ops.ts";
 import { useWorkspaceStore } from "../stores/workspaceStore.ts";
 import { groupPromotionsByLayer } from "../lib/eigenius-ui.ts";
 import { simulateRetractions } from "../lib/whatif.ts";
+import {
+  analyzeWorkspaceSensitivity,
+  buildEpistemicLenses,
+  scenariosEqual,
+  type WhatIfScenario,
+} from "../lib/whatif-analysis.ts";
 import WhatIfImpactList, { type ImpactClaimEntry } from "./WhatIfImpactList.tsx";
 import EvidenceGraph from "./workbench/EvidenceGraph.tsx";
 import ProofsTab from "./workbench/ProofsTab.tsx";
@@ -47,6 +55,9 @@ export default function WorkbenchPane() {
   const whatIfClaimIds = useWorkspaceStore(s => s.whatIfClaimIds);
   const whatIfAttackIds = useWorkspaceStore(s => s.whatIfAttackIds);
   const whatIfUndercuts = useWorkspaceStore(s => s.whatIfUndercuts);
+  const whatIfMode = useWorkspaceStore(s => s.whatIfMode);
+  const setWhatIfMode = useWorkspaceStore(s => s.setWhatIfMode);
+  const applyWhatIfScenario = useWorkspaceStore(s => s.applyWhatIfScenario);
   const toggleWhatIfEvidence = useWorkspaceStore(s => s.toggleWhatIfEvidence);
   const toggleWhatIfClaim = useWorkspaceStore(s => s.toggleWhatIfClaim);
   const toggleWhatIfAttack = useWorkspaceStore(s => s.toggleWhatIfAttack);
@@ -125,6 +136,49 @@ export default function WorkbenchPane() {
         : null,
     [snapshot, whatIfEvidenceIds, whatIfClaimIds, whatIfAttackIds, whatIfUndercuts]
   );
+
+  const workspaceSensitivity = useMemo(
+    () =>
+      snapshot && (whatIfMode || whatIfSim?.isActive)
+        ? analyzeWorkspaceSensitivity(snapshot.ledger, snapshot.promotions)
+        : null,
+    [snapshot, whatIfMode, whatIfSim?.isActive]
+  );
+
+  const epistemicLenses = useMemo(
+    () =>
+      snapshot && (whatIfMode || whatIfSim?.isActive)
+        ? buildEpistemicLenses(
+            snapshot.ledger,
+            snapshot.evidence,
+            snapshot.promotions
+          )
+        : [],
+    [snapshot, whatIfMode, whatIfSim?.isActive]
+  );
+
+  const currentWhatIfScenario: WhatIfScenario = useMemo(
+    () => ({
+      evidenceIds: whatIfEvidenceIds,
+      claimIds: whatIfClaimIds,
+      attackIds: whatIfAttackIds,
+      undercuts: whatIfUndercuts,
+    }),
+    [whatIfEvidenceIds, whatIfClaimIds, whatIfAttackIds, whatIfUndercuts]
+  );
+
+  const toggleScenarioPreset = (scenario: WhatIfScenario) => {
+    if (scenariosEqual(currentWhatIfScenario, scenario)) {
+      applyWhatIfScenario({
+        evidenceIds: [],
+        claimIds: [],
+        attackIds: [],
+        undercuts: [],
+      });
+    } else {
+      applyWhatIfScenario(scenario);
+    }
+  };
 
   const eigeniusLayers = useMemo(
     () => groupPromotionsByLayer(snapshot?.promotions),
@@ -467,8 +521,41 @@ export default function WorkbenchPane() {
           })}
         </nav>
 
-        {/* Right: Share Current View + Quiet Chat Drawer Toggle */}
+        {/* Right: What-If Toggle, Share Current View + Quiet Chat Drawer Toggle */}
         <div className="flex items-center gap-1.5 flex-shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (whatIfMode || whatIfSim?.isActive) {
+                clearWhatIf();
+              } else {
+                setWhatIfMode(true);
+              }
+            }}
+            disabled={!snapshot}
+            title={
+              whatIfMode || whatIfSim?.isActive
+                ? "Exit What-If counterfactual mode and clear simulation"
+                : "Open What-If sensitivity workbench (lenses, keystones, counterfactuals)"
+            }
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+              whatIfMode || whatIfSim?.isActive
+                ? "border-amber-400 bg-amber-100 text-amber-900 dark:border-amber-700 dark:bg-amber-950/70 dark:text-amber-200"
+                : "border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800"
+            }`}
+          >
+            <FlaskConical size={13} />
+            <span className="hidden md:inline">What-If</span>
+            {whatIfSim?.isActive && (
+              <span className="font-mono text-[10px] px-1 rounded bg-amber-200/80 dark:bg-amber-900/80 text-amber-950 dark:text-amber-100">
+                {whatIfEvidenceIds.length +
+                  whatIfClaimIds.length +
+                  whatIfAttackIds.length +
+                  whatIfUndercuts.length}
+              </span>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={handleCopyShareLink}
@@ -521,23 +608,30 @@ export default function WorkbenchPane() {
         </div>
       )}
 
-      {/* Non-destructive Bidirectional What-If Simulation Strip */}
-      {whatIfSim?.isActive && (() => {
+      {/* Non-destructive Bidirectional What-If Simulation & Sensitivity Strip */}
+      {(whatIfMode || whatIfSim?.isActive) && (() => {
+        const isActive = Boolean(whatIfSim?.isActive);
         const hasImpactDetails =
-          brokenClaimItems.length > 0 ||
-          contestedClaimItems.length > 0 ||
-          reinstatedClaimItems.length > 0 ||
-          degradedClaimItems.length > 0 ||
-          cascadedEvidence.length > 0 ||
-          invalidatedLayers.length > 0;
+          isActive &&
+          (brokenClaimItems.length > 0 ||
+            contestedClaimItems.length > 0 ||
+            reinstatedClaimItems.length > 0 ||
+            degradedClaimItems.length > 0 ||
+            cascadedEvidence.length > 0 ||
+            invalidatedLayers.length > 0);
+        const topKeystones = workspaceSensitivity?.topKeystones.slice(0, 5) ?? [];
+        const topLevers =
+          workspaceSensitivity?.topReinstatementLevers.slice(0, 4) ?? [];
         return (
-          <div className="px-4 py-1.5 border-b border-amber-200 dark:border-amber-900/70 bg-amber-50/90 dark:bg-amber-950/40 text-[11px]">
+          <div className="px-4 py-1.5 border-b border-amber-200 dark:border-amber-900/70 bg-amber-50/90 dark:bg-amber-950/40 text-[11px] space-y-1.5">
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-2 flex-wrap min-w-0">
                 <span className="inline-flex items-center gap-1 font-semibold text-amber-800 dark:text-amber-300">
                   <FlaskConical size={12} />
-                  What-If (safe preview)
+                  What-If {isActive ? "(safe preview)" : "Workbench"}
                 </span>
+                {isActive ? (
+                  <>
                 <div className="flex items-center gap-1 flex-wrap">
                   {whatIfEvidenceIds.map(id => (
                     <span
@@ -630,24 +724,24 @@ export default function WorkbenchPane() {
                 <span className="text-amber-800/80 dark:text-amber-300/80">
                   → breaks{" "}
                   <strong className="font-semibold text-rose-700 dark:text-rose-400">
-                    {whatIfSim.brokenClaimIds.size}
+                    {whatIfSim!.brokenClaimIds.size}
                   </strong>{" "}
-                  claim{whatIfSim.brokenClaimIds.size !== 1 ? "s" : ""}
-                  {whatIfSim.newlyContestedClaimIds.size > 0 && (
+                  claim{whatIfSim!.brokenClaimIds.size !== 1 ? "s" : ""}
+                  {whatIfSim!.newlyContestedClaimIds.size > 0 && (
                     <>
                       {" · "}contests{" "}
                       <strong className="font-semibold text-amber-800 dark:text-amber-300">
-                        {whatIfSim.newlyContestedClaimIds.size}
+                        {whatIfSim!.newlyContestedClaimIds.size}
                       </strong>
                     </>
                   )}
-                  {whatIfSim.reinstatedClaimIds.size > 0 && (
+                  {whatIfSim!.reinstatedClaimIds.size > 0 && (
                     <>
                       {" · "}reinstates{" "}
                       <strong className="font-semibold text-emerald-700 dark:text-emerald-400">
-                        {whatIfSim.reinstatedClaimIds.size}
+                        {whatIfSim!.reinstatedClaimIds.size}
                       </strong>{" "}
-                      claim{whatIfSim.reinstatedClaimIds.size !== 1 ? "s" : ""}
+                      claim{whatIfSim!.reinstatedClaimIds.size !== 1 ? "s" : ""}
                     </>
                   )}
                   {cascadedEvidence.length > 0 && (
@@ -659,14 +753,14 @@ export default function WorkbenchPane() {
                       derived evidence
                     </>
                   )}
-                  {whatIfSim.invalidatedLayerIds.size > 0 && (
+                  {whatIfSim!.invalidatedLayerIds.size > 0 && (
                     <>
                       {" · "}invalidates{" "}
                       <strong className="font-semibold text-rose-700 dark:text-rose-400">
-                        {whatIfSim.invalidatedLayerIds.size}
+                        {whatIfSim!.invalidatedLayerIds.size}
                       </strong>{" "}
                       Eigenius layer
-                      {whatIfSim.invalidatedLayerIds.size !== 1 ? "s" : ""}
+                      {whatIfSim!.invalidatedLayerIds.size !== 1 ? "s" : ""}
                     </>
                   )}
                   {degradedClaimItems.length > 0 && (
@@ -753,6 +847,12 @@ export default function WorkbenchPane() {
                       ))}
                     </div>
                   )}
+                  </>
+                ) : (
+                  <span className="text-amber-800/80 dark:text-amber-300/80">
+                    Pick a lens, keystone, or click any node in Graph / Proofs to test counterfactuals without mutating the ledger.
+                  </span>
+                )}
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
@@ -775,15 +875,152 @@ export default function WorkbenchPane() {
                     )}
                   </button>
                 )}
+                {isActive && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      applyWhatIfScenario({
+                        evidenceIds: [],
+                        claimIds: [],
+                        attackIds: [],
+                        undercuts: [],
+                      })
+                    }
+                    className="px-2 py-0.5 rounded-md border border-amber-300 dark:border-amber-800 bg-white dark:bg-zinc-900 text-amber-900 dark:text-amber-200 font-medium hover:bg-amber-100 dark:hover:bg-amber-900/60"
+                  >
+                    Clear picks
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={clearWhatIf}
                   className="px-2 py-0.5 rounded-md border border-amber-300 dark:border-amber-800 bg-white dark:bg-zinc-900 text-amber-900 dark:text-amber-200 font-medium hover:bg-amber-100 dark:hover:bg-amber-900/60"
                 >
-                  Reset
+                  {isActive ? "Reset" : "Close"}
                 </button>
               </div>
             </div>
+
+            {/* Epistemic Lenses (Leave-One-Source-Out) & Top Keystones / Levers */}
+            {(epistemicLenses.length > 0 ||
+              topKeystones.length > 0 ||
+              topLevers.length > 0) && (
+              <div className="pt-1 border-t border-amber-200/60 dark:border-amber-900/50 flex items-center gap-x-3 gap-y-1 flex-wrap text-[10px]">
+                {epistemicLenses.length > 0 && (
+                  <div className="flex items-center gap-1 flex-wrap">
+                    <span className="font-semibold uppercase tracking-wider text-amber-800/75 dark:text-amber-300/75 mr-0.5">
+                      Lenses:
+                    </span>
+                    {epistemicLenses.map(lens => {
+                      const active = scenariosEqual(
+                        currentWhatIfScenario,
+                        lens.scenario
+                      );
+                      return (
+                        <button
+                          key={lens.id}
+                          type="button"
+                          onClick={() => toggleScenarioPreset(lens.scenario)}
+                          title={`${lens.description} → breaks ${lens.brokenClaims} claim${lens.brokenClaims !== 1 ? "s" : ""}${lens.reinstatedClaims > 0 ? `, reinstates ${lens.reinstatedClaims}` : ""}`}
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border transition-colors ${
+                            active
+                              ? "bg-amber-500 border-amber-600 text-white font-semibold shadow-sm"
+                              : "bg-white/85 dark:bg-zinc-900/80 border-amber-200/90 dark:border-amber-800/80 text-zinc-700 dark:text-zinc-200 hover:border-amber-400 hover:bg-amber-100/70 dark:hover:bg-amber-900/40"
+                          }`}
+                        >
+                          <span>{lens.label}</span>
+                          <span
+                            className={`font-mono text-[9px] px-1 rounded ${
+                              active
+                                ? "bg-amber-600/80 text-white"
+                                : lens.brokenClaims > 0
+                                  ? "bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300"
+                                  : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300"
+                            }`}
+                          >
+                            {lens.brokenClaims > 0 ? `-${lens.brokenClaims}C` : "0"}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {topKeystones.length > 0 && (
+                  <div className="flex items-center gap-1 flex-wrap">
+                    <span className="inline-flex items-center gap-0.5 font-semibold uppercase tracking-wider text-rose-700/80 dark:text-rose-300/80 mr-0.5">
+                      <Flame size={10} />
+                      Keystones:
+                    </span>
+                    {topKeystones.map(ks => {
+                      const active = scenariosEqual(
+                        currentWhatIfScenario,
+                        ks.scenario
+                      );
+                      return (
+                        <button
+                          key={`ks-${ks.kind}-${ks.id}`}
+                          type="button"
+                          onClick={() => toggleScenarioPreset(ks.scenario)}
+                          onMouseEnter={() =>
+                            setImpactHighlight(ks.brokenClaimIds)
+                          }
+                          onMouseLeave={() => setImpactHighlight([])}
+                          title={`Single point of failure: dropping ${ks.label} breaks ${ks.brokenClaimIds.length} claim${ks.brokenClaimIds.length !== 1 ? "s" : ""}${ks.invalidatedLayerIds.length > 0 ? ` and ${ks.invalidatedLayerIds.length} Eigenius layer${ks.invalidatedLayerIds.length !== 1 ? "s" : ""}` : ""}`}
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border font-mono transition-colors ${
+                            active
+                              ? "bg-rose-600 border-rose-700 text-white font-semibold"
+                              : "bg-white/85 dark:bg-zinc-900/80 border-rose-200 dark:border-rose-900/80 text-rose-800 dark:text-rose-200 hover:bg-rose-50 dark:hover:bg-rose-950/60"
+                          }`}
+                        >
+                          <span className="font-bold">{ks.label}</span>
+                          <span className="text-[9px] opacity-85">
+                            -{ks.brokenClaimIds.length}C
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {topLevers.length > 0 && (
+                  <div className="flex items-center gap-1 flex-wrap">
+                    <span className="inline-flex items-center gap-0.5 font-semibold uppercase tracking-wider text-emerald-700/85 dark:text-emerald-300/85 mr-0.5">
+                      <RotateCcw size={10} />
+                      Reinstates:
+                    </span>
+                    {topLevers.map(lv => {
+                      const active = scenariosEqual(
+                        currentWhatIfScenario,
+                        lv.scenario
+                      );
+                      return (
+                        <button
+                          key={`lv-${lv.kind}-${lv.id}`}
+                          type="button"
+                          onClick={() => toggleScenarioPreset(lv.scenario)}
+                          onMouseEnter={() =>
+                            setImpactHighlight(lv.reinstatedClaimIds)
+                          }
+                          onMouseLeave={() => setImpactHighlight([])}
+                          title={`Reinstatement lever: dropping ${lv.label} reinstates ${lv.reinstatedClaimIds.length} claim${lv.reinstatedClaimIds.length !== 1 ? "s" : ""}`}
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border font-mono transition-colors ${
+                            active
+                              ? "bg-emerald-600 border-emerald-700 text-white font-semibold"
+                              : "bg-white/85 dark:bg-zinc-900/80 border-emerald-200 dark:border-emerald-900/80 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/60"
+                          }`}
+                        >
+                          <span className="font-bold">{lv.label}</span>
+                          <span className="text-[9px] opacity-85">
+                            +{lv.reinstatedClaimIds.length}C
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             {whatIfExpanded && hasImpactDetails && (
               <div className="mt-1.5 pt-1.5 border-t border-amber-200/70 dark:border-amber-900/60 space-y-1.5">

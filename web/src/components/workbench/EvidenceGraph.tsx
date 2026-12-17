@@ -22,6 +22,7 @@ import {
   History,
   Layers,
   FlaskConical,
+  Flame,
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 import {
@@ -33,6 +34,7 @@ import {
   type EigeniusLayerSummary,
 } from "../../lib/eigenius-ui.ts";
 import { simulateRetractions } from "../../lib/whatif.ts";
+import { analyzeWorkspaceSensitivity } from "../../lib/whatif-analysis.ts";
 import type {
   BriefViewSpec,
   CanvasViewRecord,
@@ -192,6 +194,15 @@ export default function EvidenceGraph() {
   const setFocusAttacksOnly = useWorkspaceStore(s => s.setGraphFocusAttacksOnly);
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const [hoveredAttackId, setHoveredAttackId] = useState<number | null>(null);
+  const [showKeystones, setShowKeystones] = useState(false);
+
+  const workspaceSensitivity = useMemo(
+    () =>
+      snapshot && (showKeystones || whatIfMode)
+        ? analyzeWorkspaceSensitivity(snapshot.ledger, snapshot.promotions)
+        : null,
+    [snapshot, showKeystones, whatIfMode]
+  );
 
   // Pan & Zoom state
   const containerRef = useRef<HTMLDivElement>(null);
@@ -983,6 +994,19 @@ export default function EvidenceGraph() {
           <FlaskConical size={12} />
           <span>{whatIfMode ? "What-If: On" : "What-If"}</span>
         </button>
+        <button
+          type="button"
+          onClick={() => setShowKeystones(v => !v)}
+          title="Highlight load-bearing single points of failure (keystones) and reinstatement levers across the graph"
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border shadow-sm backdrop-blur transition-colors ${
+            showKeystones
+              ? "bg-rose-50/95 border-rose-300 text-rose-800 dark:bg-rose-950/90 dark:border-rose-800 dark:text-rose-200"
+              : "bg-white/90 border-zinc-200 text-zinc-600 hover:text-zinc-900 dark:bg-zinc-900/90 dark:border-zinc-700 dark:text-zinc-300"
+          }`}
+        >
+          <Flame size={12} />
+          <span>{showKeystones ? "Keystones: On" : "Keystones"}</span>
+        </button>
         {failedOrEmptyCount > 0 && validEvidenceCount > 0 && (
           <button
             type="button"
@@ -1346,6 +1370,15 @@ export default function EvidenceGraph() {
                           ? "border-teal-300/90 dark:border-teal-800"
                           : "border-emerald-300/90 dark:border-emerald-800";
 
+              const evSens = workspaceSensitivity?.byEvidenceId.get(ev.id);
+              const showEvKeystone =
+                (showKeystones || whatIfMode) &&
+                !isSimEvBroken &&
+                Boolean(evSens?.isKeystone);
+              const showEvLever =
+                (showKeystones || whatIfMode) &&
+                !isSimEvBroken &&
+                Boolean(evSens?.isReinstatementLever);
               return (
                 <button
                   key={node.key}
@@ -1372,9 +1405,11 @@ export default function EvidenceGraph() {
                       ? "ring-2 ring-emerald-500 shadow-md"
                       : !isSimEvBroken && isHighlighted
                         ? "ring-1 ring-emerald-400/70 shadow"
-                        : !isSimEvBroken
-                          ? "hover:shadow-md hover:border-zinc-400 dark:hover:border-zinc-600"
-                          : ""
+                        : showKeystones && showEvKeystone && !whatIfSim.isActive
+                          ? "ring-2 ring-rose-400/70 dark:ring-rose-500/60"
+                          : !isSimEvBroken
+                            ? "hover:shadow-md hover:border-zinc-400 dark:hover:border-zinc-600"
+                            : ""
                   } ${isDimmed ? "opacity-25" : isBroken ? "opacity-75" : "opacity-100"}`}
                 >
                   <div className="flex items-center justify-between gap-1.5">
@@ -1422,6 +1457,22 @@ export default function EvidenceGraph() {
                   <div className="flex items-center justify-between text-[10px] text-zinc-400">
                     <span className="truncate capitalize">{ev.toolClass}</span>
                     <div className="flex items-center gap-1">
+                      {showEvKeystone && evSens && (
+                        <span
+                          title={`Keystone evidence: dropping ${ev.label} breaks ${evSens.brokenClaimIds.length} claim${evSens.brokenClaimIds.length !== 1 ? "s" : ""}`}
+                          className="px-1.5 py-0.2 rounded-full text-[9px] font-mono font-semibold bg-rose-100 text-rose-700 border border-rose-200 dark:bg-rose-950/70 dark:text-rose-300 dark:border-rose-800"
+                        >
+                          SPOF -{evSens.brokenClaimIds.length}C
+                        </span>
+                      )}
+                      {showEvLever && evSens && (
+                        <span
+                          title={`Reinstatement lever: dropping ${ev.label} reinstates ${evSens.reinstatedClaimIds.length} claim${evSens.reinstatedClaimIds.length !== 1 ? "s" : ""}`}
+                          className="px-1.5 py-0.2 rounded-full text-[9px] font-mono font-semibold bg-emerald-100 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800"
+                        >
+                          ↑ +{evSens.reinstatedClaimIds.length}C
+                        </span>
+                      )}
                       {promo && (
                         <span
                           title={`Promoted to Eigenius (${promo.branch} @ ${promo.layerId.slice(0, 12)})`}
@@ -1458,6 +1509,19 @@ export default function EvidenceGraph() {
               const isDefeated = effectiveStatus === "defeated";
               const isContested = effectiveStatus === "contested";
               const degraded = whatIfSim.degradedClaimIds.get(c.id);
+              const clSens = workspaceSensitivity?.byClaimId.get(c.id);
+              const showClKeystone =
+                (showKeystones || whatIfMode) &&
+                !isSimDirect &&
+                !isImpacted &&
+                !isDefeated &&
+                Boolean(clSens?.isKeystone);
+              const showClLever =
+                (showKeystones || whatIfMode) &&
+                !isSimDirect &&
+                !isImpacted &&
+                !isDefeated &&
+                Boolean(clSens?.isReinstatementLever);
               return (
                 <button
                   key={node.key}
@@ -1498,7 +1562,9 @@ export default function EvidenceGraph() {
                                 ? "border-emerald-500 ring-2 ring-emerald-500/50 shadow-md"
                                 : isHighlighted
                                   ? "border-sky-400/80 ring-1 ring-sky-400/50 shadow"
-                                  : "border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 hover:shadow-md"
+                                  : showKeystones && showClKeystone && !whatIfSim.isActive
+                                    ? "border-rose-300 dark:border-rose-700 ring-2 ring-rose-400/60"
+                                    : "border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 hover:shadow-md"
                   } ${isDimmed ? "opacity-25" : "opacity-100"}`}
                 >
                   <div className="flex items-center justify-between gap-1.5">
@@ -1600,6 +1666,22 @@ export default function EvidenceGraph() {
                         : ""}
                     </span>
                     <div className="flex items-center gap-1.5 shrink-0">
+                      {showClKeystone && clSens && (
+                        <span
+                          title={`Load-bearing claim: retracting ${c.label} breaks ${clSens.brokenClaimIds.length} downstream claim${clSens.brokenClaimIds.length !== 1 ? "s" : ""}`}
+                          className="px-1.5 py-0.2 rounded-full text-[9px] font-mono font-semibold bg-rose-100 text-rose-700 border border-rose-200 dark:bg-rose-950/70 dark:text-rose-300 dark:border-rose-800"
+                        >
+                          SPOF -{clSens.brokenClaimIds.length}C
+                        </span>
+                      )}
+                      {showClLever && clSens && (
+                        <span
+                          title={`Reinstatement lever: defeating ${c.label} reinstates ${clSens.reinstatedClaimIds.length} claim${clSens.reinstatedClaimIds.length !== 1 ? "s" : ""}`}
+                          className="px-1.5 py-0.2 rounded-full text-[9px] font-mono font-semibold bg-emerald-100 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800"
+                        >
+                          ↑ +{clSens.reinstatedClaimIds.length}C
+                        </span>
+                      )}
                       {(() => {
                         const atkCnt = incomingAttackCountsByClaim.get(c.id);
                         if (!atkCnt) return null;
