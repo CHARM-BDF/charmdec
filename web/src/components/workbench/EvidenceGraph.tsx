@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   Database,
   FileText,
+  BookOpen,
   Table2,
   Grid3X3,
   BarChart3,
@@ -40,6 +41,7 @@ import type {
   HydratedClaim,
   HydratedEvidence,
   MatrixViewSpec,
+  PaperViewSpec,
   TableViewSpec,
 } from "../../types.ts";
 
@@ -104,6 +106,17 @@ function extractViewRefs(view: CanvasViewRecord): {
   } else if (view.kind === "brief") {
     const spec = view.spec as BriefViewSpec;
     for (const sec of spec.sections || []) addIds(sec.evidenceIds, sec.claimIds);
+  } else if (view.kind === "paper") {
+    const spec = view.spec as PaperViewSpec;
+    addIds(spec.evidenceIds, spec.claimIds);
+    for (const g of spec.glossary || []) addIds(g.evidenceIds, undefined);
+    for (const sec of spec.sections || []) {
+      addIds(sec.evidenceIds, sec.claimIds);
+      for (const h of sec.highlights || []) {
+        if (typeof h.claimId === "number") claimIds.add(h.claimId);
+      }
+      for (const n of sec.marginNotes || []) addIds(n.evidenceIds, n.claimIds);
+    }
   } else if (view.kind === "chart") {
     const spec = view.spec as ChartViewSpec;
     addIds(spec.evidenceIds, spec.claimIds);
@@ -148,6 +161,8 @@ function viewKindIcon(kind: CanvasViewRecord["kind"]) {
       return <Table2 size={13} className="text-sky-600 dark:text-sky-400" />;
     case "chart":
       return <BarChart3 size={13} className="text-amber-600 dark:text-amber-400" />;
+    case "paper":
+      return <BookOpen size={13} className="text-indigo-600 dark:text-indigo-400" />;
   }
 }
 

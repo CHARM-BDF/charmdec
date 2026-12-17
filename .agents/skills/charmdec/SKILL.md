@@ -113,12 +113,16 @@ dumping long walls of raw tool JSON into chat.
        dimensions (`supports` / `refutes` / `mixed` / `gap`).
      - `table` (`slug: "comparison"` or domain slug): sortable structured rows.
      - `chart` (`slug: "metrics"`): horizontal bar chart or grounded image.
+     - `paper` (`slug: "paper-<pmid>"`): Tufte-style annotated Paper Reader
+       with sections, inline claim `highlights`, `marginNotes`, optional
+       inline `table`/`figure`/`glossary`, and live margin dispute cards from
+       `snapshot.attacks`.
    - Always include `evidenceIds` (`["E1"]`) and `claimIds` (`["C1"]`) on rows,
      cells, sections, and bars so the user can click straight to raw evidence
      and so Rule 5 broken-backing warnings update automatically if anything is
      retracted.
    - See [references/view-specs.md](./references/view-specs.md) for exact JSON
-     schemas of all four view kinds.
+     schemas of all five view kinds.
 
 5. **Close the Loop on User Annotations**
    - If the user disputed a claim or evidence item and you confirmed it is

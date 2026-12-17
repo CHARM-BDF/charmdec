@@ -3,6 +3,7 @@ import {
   Table2,
   Grid3X3,
   FileText,
+  BookOpen,
   BarChart3,
   Trash2,
   AlertTriangle,
@@ -24,6 +25,7 @@ import {
   type WhatIfSimulation,
 } from "../../lib/whatif.ts";
 import AnnotationBar from "./AnnotationBar.tsx";
+import PaperViewRenderer from "./PaperViewRenderer.tsx";
 import type {
   BriefViewSpec,
   CanvasViewKind,
@@ -33,6 +35,7 @@ import type {
   HydratedEvidence,
   MatrixCellSpec,
   MatrixViewSpec,
+  PaperViewSpec,
   TableViewSpec,
   UserAnnotationRecord,
 } from "../../types.ts";
@@ -60,6 +63,11 @@ const VIEW_KIND_META: Record<
     label: "Chart",
     icon: <BarChart3 size={12} />,
     badge: "bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300",
+  },
+  paper: {
+    label: "Paper",
+    icon: <BookOpen size={12} />,
+    badge: "bg-indigo-100 text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-300",
   },
 };
 
@@ -881,6 +889,9 @@ export default function CanvasTab() {
   const whatIfClaimIds = useWorkspaceStore(s => s.whatIfClaimIds);
   const whatIfAttackIds = useWorkspaceStore(s => s.whatIfAttackIds);
   const whatIfUndercuts = useWorkspaceStore(s => s.whatIfUndercuts);
+  const whatIfMode = useWorkspaceStore(s => s.whatIfMode);
+  const toggleWhatIfClaim = useWorkspaceStore(s => s.toggleWhatIfClaim);
+  const toggleWhatIfAttack = useWorkspaceStore(s => s.toggleWhatIfAttack);
 
   const [openFeedbackViewIds, setOpenFeedbackViewIds] = useState<Record<string, boolean>>({});
   const [workspaceNotesOpen, setWorkspaceNotesOpen] = useState(false);
@@ -987,6 +998,21 @@ export default function CanvasTab() {
             whatIfSim={whatIfSim}
             onFocusEvidence={id => focusEvidence(id, null)}
             onFocusClaim={id => focusClaim(id, false)}
+          />
+        );
+      case "paper":
+        return (
+          <PaperViewRenderer
+            spec={view.spec as PaperViewSpec}
+            evById={evById}
+            claimById={claimById}
+            attacks={snapshot.attacks || []}
+            whatIfSim={whatIfSim}
+            whatIfMode={whatIfMode}
+            onFocusEvidence={id => focusEvidence(id, null)}
+            onFocusClaim={id => focusClaim(id, false)}
+            onToggleWhatIfClaim={toggleWhatIfClaim}
+            onToggleWhatIfAttack={toggleWhatIfAttack}
           />
         );
     }
