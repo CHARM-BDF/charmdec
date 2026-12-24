@@ -654,6 +654,7 @@ export function createApp(deps: AppDeps): express.Express {
       params,
       sourceTs,
     });
+    bus.emitChange(ws.id, `script_saved:${saved.id}`);
     res.status(201).json(saved);
   });
 
