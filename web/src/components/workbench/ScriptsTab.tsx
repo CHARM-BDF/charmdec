@@ -14,6 +14,9 @@ import {
   ListChecks,
   ArrowUpRight,
   Square,
+  Plus,
+  BookTemplate,
+  Check,
 } from "lucide-react";
 import { useWorkspaceStore } from "../../stores/workspaceStore.ts";
 import type {
@@ -33,67 +36,15 @@ import {
   serializeParamDefault,
   summarizeObject,
 } from "../../lib/script-params.ts";
+import {
+  DEFAULT_PROTOCOL_TEMPLATE,
+  PROTOCOL_TEMPLATES,
+  findProtocolTemplateById,
+  templateToSavePayload,
+  type ProtocolTemplate,
+} from "../../lib/protocol-templates.ts";
 
-const STARTER_SCRIPT = `export async function run(ctx: any, params: { drug: string; gene: string }) {
-  // 1. OBSERVE + DECLARE in parallel across connected MCP servers
-  const [drugInfo, papers] = await Promise.all([
-    ctx.observe("chembl__get-drug-details", {
-      drug_identifier: params.drug,
-      include_activities: true,
-    }),
-    ctx.declare("pubmed__search", {
-      terms: [
-        { term: params.drug },
-        { term: params.gene, operator: "AND" },
-      ],
-    }),
-  ]);
-
-  // 2. DERIVE: pure capability-free QuickJS isolate (only explicit inputs allowed)
-  const deriveInputs: Record<string, any> = {};
-  if (drugInfo.value !== null) deriveInputs.drugInfo = drugInfo;
-  if (papers.value !== null) deriveInputs.papers = papers;
-
-  const summary = await ctx.derive(
-    "summarize-drug-gene",
-    deriveInputs,
-    ({ drugInfo, papers }) => {
-      const dText = String(drugInfo || "");
-      const pText = String(papers || "");
-      const chemblMatch = dText.match(/\\*\\*ChEMBL ID\\*\\*:\\s*(\\S+)/);
-      const mechMatch = dText.match(/\\*\\*Mechanism\\*\\*:\\s*([^\\n]+)/);
-      const pmids = Array.from(
-        new Set(
-          (pText.match(/\\*\\*PMID:\\*\\*\\s*(\\d+)/g) || []).map((m: string) =>
-            m.replace(/\\*\\*PMID:\\*\\*\\s*/, "PMID:")
-          )
-        )
-      );
-      return {
-        chemblId: chemblMatch ? chemblMatch[1] : "unknown",
-        mechanism: mechMatch ? mechMatch[1].trim() : "unknown",
-        pmidCount: pmids.length,
-        topPmids: pmids.slice(0, 5),
-      };
-    }
-  );
-
-  // 3. CLAIM: register a mechanically verified derived claim via JSONPath anchor
-  const c1 = await ctx.claim({
-    kind: "derived",
-    statement: \`\${params.drug} (\${summary.value.chemblId}, \${summary.value.mechanism}) has \${summary.value.pmidCount} PubMed articles co-mentioning \${params.gene}.\`,
-    evidence: summary,
-    anchor: {
-      type: "jsonpath",
-      path: "$.chemblId",
-      expected: summary.value.chemblId,
-    },
-    sourceIds: summary.value.topPmids,
-  });
-
-  return { ...summary.value, claim: c1.label };
-}
-`;
+const STARTER_SCRIPT = DEFAULT_PROTOCOL_TEMPLATE.sourceTs;
 
 function generateScriptFromEvidence(evidence: HydratedEvidence[]): string {
   const validMcp = evidence.filter(
@@ -177,13 +128,37 @@ function slugify(text: string): string {
 
 const KNOWN_LABELS: Record<string, string> = {
   chemblId: "ChEMBL ID",
+  chemblTargetId: "ChEMBL Target",
+  chemblDrugCount: "ChEMBL Drugs",
+  chemblDrugs: "Target Drugs",
   pmidCount: "PubMed Hits",
   topPmids: "Top PMIDs",
   nctIds: "NCT IDs",
   trialsTotal: "Trials",
   trialsStopped: "Stopped",
   maxPhase: "Max Phase",
+  actionType: "Action Type",
+  molecularWeight: "MW",
+  domainImpact: "Domain Impact",
+  variantClass: "Variant Class",
+  uniprotPosition: "UniProt Pos",
+  aaChange: "AA Change",
+  impactedDomains: "Impacted Domains",
+  tissueExpression: "HPA Tissue",
+  diseaseInvolvement: "Disease Link",
+  curie: "CURIE",
+  medikLinks: "MediK Links",
+  medikDrugCount: "MediK Drugs",
+  topMedikDrugs: "Top MediK Drugs",
+  topMedikGenes: "MediK Gene Neighbors",
+  stringPartnerCount: "STRING PPIs",
+  topStringPartners: "Top STRING Partners",
 };
+
+function toolServerBadge(toolName: string): string {
+  const idx = toolName.indexOf("__");
+  return idx === -1 ? toolName : toolName.slice(0, idx);
+}
 
 function humanizeKey(key: string): string {
   if (KNOWN_LABELS[key]) return KNOWN_LABELS[key];
@@ -1084,15 +1059,44 @@ export default function ScriptsTab() {
   const focusClaim = useWorkspaceStore(s => s.focusClaim);
 
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [selectedTemplateId, setSelectedTemplateId] = useState(
+    DEFAULT_PROTOCOL_TEMPLATE.id
+  );
+  const [addingTemplateId, setAddingTemplateId] = useState<string | null>(null);
   const [sourceTs, setSourceTs] = useState(STARTER_SCRIPT);
-  const [paramsText, setParamsText] = useState(
-    '{\n  "drug": "enzalutamide",\n  "gene": "TMPRSS2"\n}'
+  const [paramsText, setParamsText] = useState(() =>
+    JSON.stringify(DEFAULT_PROTOCOL_TEMPLATE.defaultParams, null, 2)
   );
   const [scriptName, setScriptName] = useState("");
   const [scriptDescription, setScriptDescription] = useState("");
   const [runFeedback, setRunFeedback] = useState<string | null>(null);
 
   if (!snapshot) return null;
+
+  const existingScriptNames = new Set(
+    snapshot.scripts.map(s => s.name.trim().toLowerCase())
+  );
+
+  const handleLoadTemplateToScratchpad = (tpl: ProtocolTemplate) => {
+    setSelectedTemplateId(tpl.id);
+    setSourceTs(tpl.sourceTs);
+    setParamsText(JSON.stringify(tpl.defaultParams, null, 2));
+    setScriptName(tpl.name);
+    setScriptDescription(tpl.description);
+    setRunFeedback(`Loaded "${tpl.name}" template into scratchpad.`);
+    setScratchpadOpen(true);
+  };
+
+  const handleAddTemplate = async (tpl: ProtocolTemplate) => {
+    setAddingTemplateId(tpl.id);
+    try {
+      await saveScript(templateToSavePayload(tpl));
+      setTemplatesOpen(false);
+    } finally {
+      setAddingTemplateId(null);
+    }
+  };
 
   const savedScriptIds = new Set(snapshot.scripts.map(s => s.id));
   const runsByScriptId = new Map<string, ScriptRunRecord[]>();
@@ -1196,14 +1200,113 @@ export default function ScriptsTab() {
         {/* Saved Protocols (Primary) */}
         {snapshot.scripts.length > 0 ? (
           <section className="space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
                 Protocols ({snapshot.scripts.length})
               </div>
-              <span className="text-[11px] text-zinc-400">
-                Deterministic replay & batch sweeps · zero LLM drift
-              </span>
+              <div className="flex items-center gap-3">
+                <span className="text-[11px] text-zinc-400 hidden sm:inline">
+                  Deterministic replay & batch sweeps · zero LLM drift
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTemplatesOpen(v => !v)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                    templatesOpen
+                      ? "border-teal-300 bg-teal-50 text-teal-800 dark:border-teal-800 dark:bg-teal-950/60 dark:text-teal-300"
+                      : "border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800"
+                  }`}
+                >
+                  <BookTemplate size={12} />
+                  Starter Templates
+                  {templatesOpen ? (
+                    <ChevronDown size={11} />
+                  ) : (
+                    <ChevronRight size={11} />
+                  )}
+                </button>
+              </div>
             </div>
+
+            {templatesOpen && (
+              <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/40 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-200">
+                    Add a Starter Protocol Template
+                  </span>
+                  <span className="text-[10px] text-zinc-400">
+                    Uses connected biomedical MCP servers · customizable in scratchpad
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {PROTOCOL_TEMPLATES.map(tpl => {
+                    const alreadyAdded = existingScriptNames.has(
+                      tpl.name.trim().toLowerCase()
+                    );
+                    const isAdding = addingTemplateId === tpl.id;
+                    const serverBadges = Array.from(
+                      new Set(tpl.tools.map(toolServerBadge))
+                    );
+                    return (
+                      <div
+                        key={tpl.id}
+                        className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 flex flex-col justify-between gap-2.5"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 leading-snug">
+                              {tpl.name}
+                            </span>
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 shrink-0">
+                              {tpl.category}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                            {tpl.description}
+                          </p>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-zinc-100 dark:border-zinc-800/80">
+                          <div className="flex items-center gap-1 flex-wrap">
+                            {serverBadges.map(srv => (
+                              <span
+                                key={srv}
+                                className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-100/80 dark:bg-zinc-800/80 text-zinc-500 dark:text-zinc-400"
+                              >
+                                {srv}
+                              </span>
+                            ))}
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleLoadTemplateToScratchpad(tpl)}
+                              className="px-2 py-1 rounded text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                            >
+                              Customize
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isAdding || alreadyAdded}
+                              onClick={() => handleAddTemplate(tpl)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-teal-600 text-white text-[11px] font-medium hover:bg-teal-700 disabled:opacity-50 transition-colors"
+                            >
+                              {isAdding ? (
+                                <Loader2 size={11} className="animate-spin" />
+                              ) : alreadyAdded ? (
+                                <Check size={11} />
+                              ) : (
+                                <Plus size={11} />
+                              )}
+                              {alreadyAdded ? "Added" : "Add"}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {snapshot.scripts.map(sc => (
               <ProtocolCard
@@ -1223,48 +1326,124 @@ export default function ScriptsTab() {
             ))}
           </section>
         ) : (
-          <section className="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800 bg-white/60 dark:bg-zinc-900/30 p-6 text-center space-y-3">
-            <div className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-500">
-              <Code2 size={16} />
-            </div>
-            <div className="space-y-1 max-w-md mx-auto">
-              <h3 className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
-                No saved protocols yet
-              </h3>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                Ask your AI agent to save a parameterized protocol via{" "}
-                <code className="font-mono text-[11px] px-1 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800">
-                  charmdec_run_script
-                </code>{" "}
-                so you can sweep new drugs or genes with one click.
-              </p>
-            </div>
-            <div className="flex items-center justify-center gap-2 pt-1">
-              {hasValidMcpEvidence && (
+          <section className="space-y-4">
+            <div className="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-800 bg-white/60 dark:bg-zinc-900/30 p-6 text-center space-y-3">
+              <div className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-500">
+                <Code2 size={16} />
+              </div>
+              <div className="space-y-1 max-w-md mx-auto">
+                <h3 className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
+                  No saved protocols yet
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                  Add a starter protocol below, or ask your AI agent to save a
+                  custom protocol via{" "}
+                  <code className="font-mono text-[11px] px-1 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800">
+                    charmdec_run_script
+                  </code>{" "}
+                  so you can sweep new drugs or genes with one click.
+                </p>
+              </div>
+              <div className="flex items-center justify-center gap-2 pt-1 flex-wrap">
+                {hasValidMcpEvidence && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSourceTs(generateScriptFromEvidence(snapshot.evidence));
+                      setParamsText("{}");
+                      setRunFeedback(
+                        "Generated replay script from valid MCP calls in this workspace."
+                      );
+                      setScratchpadOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800"
+                  >
+                    <Sparkles size={12} className="text-teal-500" />
+                    Generate Replay from Workspace
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    setSourceTs(generateScriptFromEvidence(snapshot.evidence));
-                    setParamsText("{}");
-                    setRunFeedback(
-                      "Generated replay script from valid MCP calls in this workspace."
-                    );
-                    setScratchpadOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800"
+                  onClick={() => setScratchpadOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
                 >
-                  <Sparkles size={12} className="text-teal-500" />
-                  Generate Replay from Workspace
+                  <Terminal size={12} />
+                  Open Scratchpad
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setScratchpadOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-              >
-                <Terminal size={12} />
-                Open Scratchpad
-              </button>
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Starter Protocol Templates
+                </span>
+                <span className="text-[11px] text-zinc-400">
+                  1-click add or customize in QuickJS-WASM
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {PROTOCOL_TEMPLATES.map(tpl => {
+                  const isAdding = addingTemplateId === tpl.id;
+                  const serverBadges = Array.from(
+                    new Set(tpl.tools.map(toolServerBadge))
+                  );
+                  return (
+                    <div
+                      key={tpl.id}
+                      className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 p-4 flex flex-col justify-between gap-3 shadow-sm"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <h4 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 leading-snug">
+                            {tpl.name}
+                          </h4>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 shrink-0">
+                            {tpl.category}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                          {tpl.description}
+                        </p>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-zinc-100 dark:border-zinc-800/80">
+                        <div className="flex items-center gap-1 flex-wrap">
+                          {serverBadges.map(srv => (
+                            <span
+                              key={srv}
+                              className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-100/80 dark:bg-zinc-800/80 text-zinc-500 dark:text-zinc-400"
+                            >
+                              {srv}
+                            </span>
+                          ))}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleLoadTemplateToScratchpad(tpl)}
+                            className="px-2 py-1 rounded-md text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                          >
+                            Customize
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isAdding}
+                            onClick={() => handleAddTemplate(tpl)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-teal-600 text-white text-[11px] font-medium hover:bg-teal-700 disabled:opacity-50 transition-colors"
+                          >
+                            {isAdding ? (
+                              <Loader2 size={11} className="animate-spin" />
+                            ) : (
+                              <Plus size={11} />
+                            )}
+                            Add Protocol
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </section>
         )}
@@ -1356,36 +1535,62 @@ export default function ScriptsTab() {
 
           {scratchpadOpen && (
             <div className="border-t border-zinc-200 dark:border-zinc-800 p-4 space-y-3 text-xs">
-              <div className="flex items-center justify-end gap-1.5 flex-wrap">
-                {hasValidMcpEvidence && (
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <label
+                    htmlFor="scratchpad-template-select"
+                    className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400"
+                  >
+                    Template
+                  </label>
+                  <select
+                    id="scratchpad-template-select"
+                    value={selectedTemplateId}
+                    onChange={e => {
+                      const tpl = findProtocolTemplateById(e.target.value);
+                      if (tpl) handleLoadTemplateToScratchpad(tpl);
+                    }}
+                    className="rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2 py-1 text-xs text-zinc-800 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-teal-500/30"
+                  >
+                    {PROTOCOL_TEMPLATES.map(tpl => (
+                      <option key={tpl.id} value={tpl.id}>
+                        {tpl.category}: {tpl.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {hasValidMcpEvidence && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSourceTs(generateScriptFromEvidence(snapshot.evidence));
+                        setParamsText("{}");
+                        setRunFeedback(
+                          "Generated replay script from valid MCP calls in this workspace."
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 font-medium hover:bg-zinc-50 dark:hover:bg-zinc-800"
+                    >
+                      <Sparkles size={12} className="text-teal-500" />
+                      Generate from Workspace
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => {
-                      setSourceTs(generateScriptFromEvidence(snapshot.evidence));
-                      setParamsText("{}");
-                      setRunFeedback(
-                        "Generated replay script from valid MCP calls in this workspace."
-                      );
-                    }}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 font-medium hover:bg-zinc-50 dark:hover:bg-zinc-800"
+                    disabled={isRunning}
+                    onClick={handleRunScratchpad}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-teal-600 text-white font-medium hover:bg-teal-700 disabled:opacity-50"
                   >
-                    <Sparkles size={12} className="text-teal-500" />
-                    Generate from Workspace
+                    {isRunning ? (
+                      <Loader2 size={12} className="animate-spin" />
+                    ) : (
+                      <Play size={12} />
+                    )}
+                    Run Script
                   </button>
-                )}
-                <button
-                  type="button"
-                  disabled={isRunning}
-                  onClick={handleRunScratchpad}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-teal-600 text-white font-medium hover:bg-teal-700 disabled:opacity-50"
-                >
-                  {isRunning ? (
-                    <Loader2 size={12} className="animate-spin" />
-                  ) : (
-                    <Play size={12} />
-                  )}
-                  Run Script
-                </button>
+                </div>
               </div>
 
               <textarea

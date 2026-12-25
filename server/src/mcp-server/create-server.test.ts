@@ -317,3 +317,89 @@ test("CharmDec MCP server supports charmdec_assert_attack, 2-level reinstatement
     store.close();
   }
 });
+
+test("CharmDec MCP server surfaces saved scripts in charmdec_get_workspace and upserts saveAs by name", async () => {
+  const store = new SqliteLedgerStore(":memory:");
+  const bus = new WorkspaceEventBus();
+  const mcp = new MCPManager("/tmp/nonexistent", {
+    version: 1,
+    servers: {
+      chembl: {
+        command: "node",
+        args: [],
+        toolClass: "observation",
+        effect: "read",
+      },
+    },
+  });
+  mcp.callTool = async () => ({
+    text: JSON.stringify({ chemblId: "CHEMBL118" }),
+    isError: false,
+    isEmpty: false,
+  });
+
+  const server = createCharmDecMcpServer({ store, mcp, bus });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+
+  const client = new Client({ name: "script-test-agent", version: "0.1.0" }, { capabilities: {} });
+  await client.connect(clientTransport);
+
+  try {
+    const parseText = (res: Awaited<ReturnType<typeof client.callTool>>) => {
+      const blocks = res.content as Array<{ type: string; text?: string }>;
+      return JSON.parse(blocks[0].text || "{}");
+    };
+
+    const ws = store.createWorkspace("Script Upsert Test");
+    const scriptSource = `export async function run(ctx: any, params: { drug: string }) {
+      const ev = await ctx.observe("chembl__lookup", { drug: params.drug });
+      return { seen: Boolean(ev.value) };
+    }`;
+
+    const first = parseText(
+      await client.callTool({
+        name: "charmdec_run_script",
+        arguments: {
+          workspaceId: ws.id,
+          sourceTs: scriptSource,
+          params: { drug: "celecoxib" },
+          saveAs: { name: "Drug Audit", description: "v1" },
+        },
+      })
+    );
+    assert.equal(first.status, "success");
+    assert.ok(typeof first.scriptId === "string" && first.scriptId.length > 0);
+
+    // Re-running with the same saveAs.name updates in place instead of creating a duplicate card
+    const second = parseText(
+      await client.callTool({
+        name: "charmdec_run_script",
+        arguments: {
+          workspaceId: ws.id,
+          sourceTs: scriptSource,
+          params: { drug: "metformin" },
+          saveAs: { name: "Drug Audit", description: "v2" },
+        },
+      })
+    );
+    assert.equal(second.status, "success");
+    assert.equal(second.scriptId, first.scriptId);
+
+    const state = parseText(
+      await client.callTool({
+        name: "charmdec_get_workspace",
+        arguments: { workspaceId: ws.id },
+      })
+    );
+    assert.equal(state.scripts.length, 1);
+    assert.equal(state.scripts[0].id, first.scriptId);
+    assert.equal(state.scripts[0].name, "Drug Audit");
+    assert.equal(state.scripts[0].description, "v2");
+    assert.equal(state.scripts[0].runCount, 2);
+  } finally {
+    await client.close();
+    await server.close();
+    store.close();
+  }
+});

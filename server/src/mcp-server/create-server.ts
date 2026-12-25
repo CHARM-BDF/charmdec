@@ -425,6 +425,10 @@ export const CHARMDEC_MCP_TOOL_LIST = [
         saveAs: {
           type: "object",
           properties: {
+            id: {
+              type: "string",
+              description: "Optional existing script ID to update in place (if omitted, matches existing protocol by name or creates a new one)",
+            },
             name: { type: "string" },
             description: { type: "string" },
           },
@@ -780,6 +784,16 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
             reasoning: a.meta.reasoning,
           }));
 
+          const runCountsByScript = new Map<string, number>();
+          for (const r of snap.scriptRuns) {
+            if (r.scriptId) {
+              runCountsByScript.set(
+                r.scriptId,
+                (runCountsByScript.get(r.scriptId) || 0) + 1
+              );
+            }
+          }
+
           return ok({
             workspace: snap.workspace,
             summary: snap.summary,
@@ -787,6 +801,14 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
             failedOrEmptyEvidence,
             claims,
             attacks,
+            scripts: snap.scripts.map(s => ({
+              id: s.id,
+              name: s.name,
+              description: s.description,
+              params: s.params,
+              runCount: runCountsByScript.get(s.id) || 0,
+              updatedAt: s.updatedAt,
+            })),
             views: snap.views.map(v => ({
               id: v.id,
               slug: v.slug,
@@ -920,7 +942,7 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
           const sourceTs = String(args.sourceTs || "");
           const params = (args.params as Record<string, unknown>) || {};
           const saveAs = args.saveAs as
-            | { name?: string; description?: string }
+            | { id?: string; name?: string; description?: string }
             | undefined;
 
           const execRes = await executeEpistemicScript(store, mcp, {
@@ -931,10 +953,19 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
 
           let scriptId: string | undefined;
           if (saveAs?.name) {
+            const trimmedName = saveAs.name.trim();
+            const existing = saveAs.id
+              ? store.getScripts(wsId).find(s => s.id === saveAs.id)
+              : store
+                  .getScripts(wsId)
+                  .find(
+                    s => s.name.trim().toLowerCase() === trimmedName.toLowerCase()
+                  );
             const saved = store.saveScript({
+              id: existing?.id ?? saveAs.id,
               workspaceId: wsId,
-              name: saveAs.name,
-              description: saveAs.description || "",
+              name: trimmedName,
+              description: saveAs.description || existing?.description || "",
               params: Object.keys(params).map(k => ({
                 name: k,
                 description: k,
@@ -964,6 +995,7 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
 
           return ok({
             runId: run.id,
+            ...(scriptId ? { scriptId } : {}),
             status: execRes.status,
             evidenceCreated: execRes.evidenceIds.map(id => `E${id + 1}`),
             claimsCreated: execRes.claimIds.map(id => `C${id + 1}`),
