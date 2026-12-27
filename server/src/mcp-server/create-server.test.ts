@@ -317,3 +317,67 @@ test("CharmDec MCP server supports charmdec_assert_attack, 2-level reinstatement
     store.close();
   }
 });
+
+test("charmdec_set_walkthrough persists Markdown walkthroughs, emits live events, and clears cleanly", async () => {
+  const store = new SqliteLedgerStore(":memory:");
+  const bus = new WorkspaceEventBus();
+  const mcp = new MCPManager("/tmp/nonexistent", { version: 1, servers: {} });
+
+  const server = createCharmDecMcpServer({ store, mcp, bus });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+
+  const client = new Client({ name: "test-walkthrough", version: "0.1.0" }, { capabilities: {} });
+  await client.connect(clientTransport);
+
+  const liveEvents: string[] = [];
+  const unsub = bus.subscribeGlobal(ev => liveEvents.push(ev.reason));
+
+  const parseText = (res: Awaited<ReturnType<typeof client.callTool>>) => {
+    const blocks = res.content as Array<{ type: string; text?: string }>;
+    return JSON.parse(blocks[0].text || "{}");
+  };
+
+  try {
+    const toolsList = await client.listTools();
+    assert.ok(toolsList.tools.some(t => t.name === "charmdec_set_walkthrough"));
+
+    const ws = store.createWorkspace("NGLY1 Demo");
+    const md = "# Walkthrough\n\n- [Disputes](#tab=proofs&pv=disputes&inspect=claim:C1)";
+
+    const setRes = parseText(
+      await client.callTool({
+        name: "charmdec_set_walkthrough",
+        arguments: { workspaceId: ws.id, markdown: md },
+      })
+    );
+    assert.equal(setRes.workspaceId, ws.id);
+    assert.equal(setRes.hasWalkthrough, true);
+    assert.equal(setRes.length, md.length);
+
+    const wsState = parseText(
+      await client.callTool({
+        name: "charmdec_get_workspace",
+        arguments: { workspaceId: ws.id },
+      })
+    );
+    assert.equal(wsState.workspace.walkthrough, md);
+    assert.ok(liveEvents.includes("walkthrough_updated"));
+
+    // Clearing via empty string removes the walkthrough
+    const clearRes = parseText(
+      await client.callTool({
+        name: "charmdec_set_walkthrough",
+        arguments: { workspaceId: ws.id, markdown: "   " },
+      })
+    );
+    assert.equal(clearRes.hasWalkthrough, false);
+    assert.equal(clearRes.length, 0);
+    assert.equal(store.getWorkspace(ws.id)?.walkthrough, undefined);
+  } finally {
+    unsub();
+    await client.close();
+    await server.close();
+    store.close();
+  }
+});

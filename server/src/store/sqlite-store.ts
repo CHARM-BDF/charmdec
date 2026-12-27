@@ -137,6 +137,7 @@ export class SqliteLedgerStore {
         name TEXT NOT NULL,
         repair_mode TEXT NOT NULL DEFAULT 'assisted',
         max_repair_rounds INTEGER NOT NULL DEFAULT 2,
+        walkthrough TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -288,6 +289,12 @@ export class SqliteLedgerStore {
     } catch {
       // Column already exists
     }
+
+    try {
+      this.db.exec(`ALTER TABLE workspaces ADD COLUMN walkthrough TEXT;`);
+    } catch {
+      // Column already exists
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -296,55 +303,84 @@ export class SqliteLedgerStore {
 
   createWorkspace(
     name: string,
-    opts?: { id?: string; repairMode?: RepairMode; maxRepairRounds?: number }
+    opts?: {
+      id?: string;
+      repairMode?: RepairMode;
+      maxRepairRounds?: number;
+      walkthrough?: string;
+    }
   ): Workspace {
     const id = opts?.id || crypto.randomUUID();
     const now = new Date().toISOString();
     const repairMode: RepairMode = opts?.repairMode ?? "assisted";
     const maxRepairRounds =
       opts?.maxRepairRounds ?? (repairMode === "strict" ? 0 : 2);
+    const walkthrough =
+      typeof opts?.walkthrough === "string" && opts.walkthrough.trim().length > 0
+        ? opts.walkthrough
+        : undefined;
 
     this.db
       .prepare(
-        `INSERT INTO workspaces (id, name, repair_mode, max_repair_rounds, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)`
+        `INSERT INTO workspaces (id, name, repair_mode, max_repair_rounds, walkthrough, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(id, name, repairMode, maxRepairRounds, now, now);
+      .run(id, name, repairMode, maxRepairRounds, walkthrough ?? null, now, now);
 
     this.ledgerCache.set(id, emptyLedger());
-    return { id, name, repairMode, maxRepairRounds, createdAt: now, updatedAt: now };
+    return {
+      id,
+      name,
+      repairMode,
+      maxRepairRounds,
+      ...(walkthrough !== undefined ? { walkthrough } : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
   }
 
   listWorkspaces(): Workspace[] {
     const rows = this.db
       .prepare(
-        `SELECT id, name, repair_mode, max_repair_rounds, created_at, updated_at
+        `SELECT id, name, repair_mode, max_repair_rounds, walkthrough, created_at, updated_at
          FROM workspaces ORDER BY updated_at DESC`
       )
       .all() as Array<Record<string, unknown>>;
-    return rows.map(r => ({
-      id: String(r.id),
-      name: String(r.name),
-      repairMode: r.repair_mode as RepairMode,
-      maxRepairRounds: Number(r.max_repair_rounds),
-      createdAt: String(r.created_at),
-      updatedAt: String(r.updated_at),
-    }));
+    return rows.map(r => {
+      const walkthrough =
+        typeof r.walkthrough === "string" && r.walkthrough.length > 0
+          ? r.walkthrough
+          : undefined;
+      return {
+        id: String(r.id),
+        name: String(r.name),
+        repairMode: r.repair_mode as RepairMode,
+        maxRepairRounds: Number(r.max_repair_rounds),
+        ...(walkthrough !== undefined ? { walkthrough } : {}),
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      };
+    });
   }
 
   getWorkspace(id: string): Workspace | null {
     const r = this.db
       .prepare(
-        `SELECT id, name, repair_mode, max_repair_rounds, created_at, updated_at
+        `SELECT id, name, repair_mode, max_repair_rounds, walkthrough, created_at, updated_at
          FROM workspaces WHERE id = ?`
       )
       .get(id) as Record<string, unknown> | undefined;
     if (!r) return null;
+    const walkthrough =
+      typeof r.walkthrough === "string" && r.walkthrough.length > 0
+        ? r.walkthrough
+        : undefined;
     return {
       id: String(r.id),
       name: String(r.name),
       repairMode: r.repair_mode as RepairMode,
       maxRepairRounds: Number(r.max_repair_rounds),
+      ...(walkthrough !== undefined ? { walkthrough } : {}),
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
     };
@@ -352,7 +388,12 @@ export class SqliteLedgerStore {
 
   updateWorkspace(
     id: string,
-    patch: { name?: string; repairMode?: RepairMode; maxRepairRounds?: number }
+    patch: {
+      name?: string;
+      repairMode?: RepairMode;
+      maxRepairRounds?: number;
+      walkthrough?: string | null;
+    }
   ): Workspace | null {
     const cur = this.getWorkspace(id);
     if (!cur) return null;
@@ -365,19 +406,31 @@ export class SqliteLedgerStore {
           ? 0
           : 2
         : cur.maxRepairRounds);
+    const nextWalkthrough =
+      patch.walkthrough === undefined
+        ? cur.walkthrough
+        : patch.walkthrough && patch.walkthrough.trim().length > 0
+          ? patch.walkthrough
+          : undefined;
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `UPDATE workspaces SET name = ?, repair_mode = ?, max_repair_rounds = ?, updated_at = ? WHERE id = ?`
+        `UPDATE workspaces SET name = ?, repair_mode = ?, max_repair_rounds = ?, walkthrough = ?, updated_at = ? WHERE id = ?`
       )
-      .run(nextName, nextMode, nextRounds, now, id);
+      .run(nextName, nextMode, nextRounds, nextWalkthrough ?? null, now, id);
     return {
-      ...cur,
+      id: cur.id,
       name: nextName,
       repairMode: nextMode,
       maxRepairRounds: nextRounds,
+      ...(nextWalkthrough !== undefined ? { walkthrough: nextWalkthrough } : {}),
+      createdAt: cur.createdAt,
       updatedAt: now,
     };
+  }
+
+  setWalkthrough(id: string, markdown: string | null): Workspace | null {
+    return this.updateWorkspace(id, { walkthrough: markdown });
   }
 
   deleteWorkspace(id: string): void {

@@ -239,21 +239,41 @@ export function createApp(deps: AppDeps): express.Express {
   });
 
   app.patch("/api/workspaces/:id", (req, res) => {
-    const { name, repairMode, maxRepairRounds } = req.body as {
+    const { name, repairMode, maxRepairRounds, walkthrough } = req.body as {
       name?: string;
       repairMode?: RepairMode;
       maxRepairRounds?: number;
+      walkthrough?: string | null;
     };
     const updated = store.updateWorkspace(req.params.id, {
       name,
       repairMode,
       maxRepairRounds,
+      walkthrough,
     });
     if (!updated) {
       res.status(404).json({ error: "Workspace not found" });
       return;
     }
+    if (walkthrough !== undefined) {
+      bus.emitChange(updated.id, "walkthrough_updated");
+    }
     res.json(updated);
+  });
+
+  app.put("/api/workspaces/:id/walkthrough", (req, res) => {
+    const { markdown } = req.body as { markdown?: string | null };
+    if (markdown !== undefined && markdown !== null && typeof markdown !== "string") {
+      res.status(400).json({ error: "markdown must be a string or null" });
+      return;
+    }
+    const updated = store.setWalkthrough(req.params.id, markdown ?? null);
+    if (!updated) {
+      res.status(404).json({ error: "Workspace not found" });
+      return;
+    }
+    bus.emitChange(updated.id, "walkthrough_updated");
+    res.json(store.getWorkspaceSnapshot(updated.id));
   });
 
   app.delete("/api/workspaces/:id", (req, res) => {

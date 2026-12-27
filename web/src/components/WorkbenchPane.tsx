@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   GitBranch,
   BookOpen,
+  BookMarked,
   ShieldCheck,
   ShieldAlert,
   FileSearch,
@@ -47,6 +48,8 @@ export default function WorkbenchPane() {
   const setSidebarOpen = useWorkspaceStore(s => s.setSidebarOpen);
   const chatDrawerOpen = useWorkspaceStore(s => s.chatDrawerOpen);
   const setChatDrawerOpen = useWorkspaceStore(s => s.setChatDrawerOpen);
+  const walkthroughOpen = useWorkspaceStore(s => s.walkthroughOpen);
+  const setWalkthroughOpen = useWorkspaceStore(s => s.setWalkthroughOpen);
   const renameWorkspace = useWorkspaceStore(s => s.renameWorkspace);
   const whatIfEvidenceIds = useWorkspaceStore(s => s.whatIfEvidenceIds);
   const whatIfClaimIds = useWorkspaceStore(s => s.whatIfClaimIds);
@@ -535,8 +538,35 @@ export default function WorkbenchPane() {
           })}
         </nav>
 
-        {/* Right: What-If Toggle, Share Current View + Quiet Chat Drawer Toggle */}
+        {/* Right: Walkthrough, What-If Toggle, Share Current View + Quiet Chat Drawer Toggle */}
         <div className="flex items-center gap-1.5 flex-shrink-0">
+          <button
+            type="button"
+            onClick={() => setWalkthroughOpen(!walkthroughOpen)}
+            disabled={!snapshot}
+            title={
+              walkthroughOpen
+                ? "Hide walkthrough pane"
+                : snapshot?.workspace.walkthrough
+                  ? "Open walkthrough guide for this investigation"
+                  : "Open or write a walkthrough guide for this investigation"
+            }
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+              walkthroughOpen
+                ? "border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200"
+                : "border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800"
+            }`}
+          >
+            <BookMarked size={13} />
+            <span className="hidden md:inline">Walkthrough</span>
+            {Boolean(snapshot?.workspace.walkthrough) && !walkthroughOpen && (
+              <span
+                aria-label="Walkthrough available"
+                className="w-1.5 h-1.5 rounded-full bg-indigo-500 flex-shrink-0"
+              />
+            )}
+          </button>
+
           <button
             type="button"
             onClick={() => {

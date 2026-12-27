@@ -123,6 +123,14 @@ dumping long walls of raw tool JSON into chat.
      retracted.
    - See [references/view-specs.md](./references/view-specs.md) for exact JSON
      schemas of all five view kinds.
+   - **Attach a clickable Markdown Walkthrough (`charmdec_set_walkthrough`):**
+     For complex investigations or demos, publish a concise Markdown walkthrough
+     to the workspace's toggleable **Walkthrough** pane using
+     `charmdec_set_walkthrough({ workspaceId, markdown })`. Relative deep links
+     like `[Paper Reader](#tab=canvas&view=summary&inspect=claim:C5)` and
+     `[What-If: Retract E3](#tab=proofs&pv=disputes&wi=1&wi_e=E3)` navigate the
+     workbench in-place without leaving the walkthrough, and inline `[C#]`
+     tokens render as interactive claim badges.
 
 5. **Close the Loop on User Annotations**
    - If the user disputed a claim or evidence item and you confirmed it is

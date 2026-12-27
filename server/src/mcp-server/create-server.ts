@@ -661,6 +661,25 @@ export const CHARMDEC_MCP_TOOL_LIST = [
       required: ["workspaceId", "branch", "layerId", "entries"],
     },
   },
+  {
+    name: "charmdec_set_walkthrough",
+    description:
+      "Attach or update a Markdown walkthrough guide for an investigation workspace, displayed in the UI's toggleable Walkthrough pane. Supports relative in-app deep links (e.g. '#tab=canvas&view=summary&inspect=claim:C5', '#tab=proofs&pv=disputes&wi=1&wi_e=E3'), full share URLs, and inline [C#] claim badges. Pass an empty string to clear.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspaceId: {
+          type: "string",
+          description: "Target workspace ID (defaults to latest workspace if omitted).",
+        },
+        markdown: {
+          type: "string",
+          description: "Markdown walkthrough content (empty string clears the walkthrough).",
+        },
+      },
+      required: ["markdown"],
+    },
+  },
 ] as const;
 
 export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
@@ -1374,6 +1393,23 @@ export function createCharmDecMcpServer(deps: CharmDecMcpDeps): Server {
 
           bus.emitChange(wsId, `eigenius_promoted:${layerId.slice(0, 12)}`);
           return ok({ recordedCount: recorded.length, promotions: recorded });
+        }
+
+        case "charmdec_set_walkthrough": {
+          const wsId = resolveWorkspaceId();
+          if (!wsId) return fail("Workspace ID is required.");
+          if (typeof args.markdown !== "string") {
+            return fail("markdown must be a string.");
+          }
+          const updated = store.setWalkthrough(wsId, args.markdown);
+          if (!updated) return fail(`Workspace not found: ${wsId}`);
+          bus.emitChange(wsId, "walkthrough_updated");
+          return ok({
+            workspaceId: updated.id,
+            hasWalkthrough: Boolean(updated.walkthrough),
+            length: updated.walkthrough?.length ?? 0,
+            updatedAt: updated.updatedAt,
+          });
         }
 
         default:

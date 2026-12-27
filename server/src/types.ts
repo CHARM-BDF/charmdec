@@ -109,6 +109,7 @@ export interface Workspace {
   name: string;
   repairMode: RepairMode;
   maxRepairRounds: number;
+  walkthrough?: string;
   createdAt: string;
   updatedAt: string;
 }

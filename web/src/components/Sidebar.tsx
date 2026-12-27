@@ -4,6 +4,7 @@ import {
   Trash2,
   Settings,
   ShieldCheck,
+  BookMarked,
   Database,
   RefreshCw,
   ChevronUp,
@@ -98,7 +99,16 @@ export default function Sidebar() {
               onClick={() => selectWorkspace(ws.id)}
             >
               <div className="truncate flex-1 min-w-0">
-                <div className="truncate">{ws.name}</div>
+                <div className="flex items-center gap-1 min-w-0">
+                  <span className="truncate">{ws.name}</span>
+                  {ws.walkthrough && (
+                    <BookMarked
+                      size={11}
+                      className="text-indigo-500 flex-shrink-0"
+                      aria-label="Has walkthrough"
+                    />
+                  )}
+                </div>
                 <div className="text-[10px] text-zinc-400">
                   {formatShortDate(ws.updatedAt)}
                 </div>

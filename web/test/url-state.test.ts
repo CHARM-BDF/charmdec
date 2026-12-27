@@ -3,9 +3,12 @@ import assert from "node:assert/strict";
 import {
   DEFAULT_SHAREABLE_VIEW_STATE,
   buildShareUrl,
+  buildWalkthroughRelativeLink,
   decodeHashToState,
   encodeStateToHash,
+  isWalkthroughHashActive,
   reconcileStateWithSnapshot,
+  resolveWalkthroughHref,
   type ShareableViewState,
 } from "../src/lib/url-state.ts";
 import type { WorkspaceSnapshot } from "../src/types.ts";
@@ -107,6 +110,7 @@ function makeMinimalSnapshot(): WorkspaceSnapshot {
       {
         id: "v_abc",
         workspaceId: "ws_123",
+        slug: "summary",
         kind: "brief",
         title: "Summary",
         spec: { sections: [] },
@@ -310,6 +314,102 @@ describe("url-state hash codec", () => {
     assert.equal(
       url,
       "https://charmdec.example.com/app/#w=ws_123&tab=proofs&inspect=claim:4"
+    );
+  });
+
+  it("round-trips guide=1 and resolves human-readable C#/E#/A# labels and view slugs", () => {
+    const snap = makeMinimalSnapshot();
+    const withGuide = encodeStateToHash(makeState({ walkthroughOpen: true }));
+    assert.equal(withGuide, "#w=ws_123&guide=1");
+    assert.equal(decodeHashToState(withGuide)?.state.walkthroughOpen, true);
+
+    const parsed = decodeHashToState(
+      "#tab=canvas&view=summary&inspect=claim:C5&wi=1&wi_e=E3&wi_c=C5&wi_a=A2&wi_u=C5:0"
+    )!;
+    assert.equal(parsed.workspaceId, null);
+    assert.deepEqual(parsed.state.inspectorTarget, { kind: "claim", id: 4 });
+    assert.deepEqual(parsed.state.whatIfEvidenceIds, [2]);
+    assert.deepEqual(parsed.state.whatIfClaimIds, [4]);
+    assert.deepEqual(parsed.state.whatIfAttackIds, [1]);
+    assert.deepEqual(parsed.state.whatIfUndercuts, [
+      { targetClaimId: 4, targetGroupIdx: 0 },
+    ]);
+
+    const reconciled = reconcileStateWithSnapshot(parsed.state, snap);
+    assert.equal(reconciled.warnings.length, 0);
+    assert.equal(reconciled.state.canvasActiveViewId, "v_abc");
+    assert.equal(reconciled.selectedClaimId, 4);
+
+    // Evidence label + span also parses cleanly
+    const evParsed = decodeHashToState("#inspect=evidence:E3@1-4")!;
+    assert.deepEqual(evParsed.state.inspectorTarget, {
+      kind: "evidence",
+      id: 2,
+      span: { startOffset: 1, endOffset: 4 },
+    });
+  });
+
+  it("resolves walkthrough links in-app for relative hashes and same-workspace URLs, and builds portable links", () => {
+    const snap = makeMinimalSnapshot();
+
+    assert.deepEqual(
+      resolveWalkthroughHref("#tab=proofs&pv=disputes&inspect=claim:C5", "ws_123"),
+      {
+        inApp: true,
+        hash: "#tab=proofs&pv=disputes&inspect=claim:C5",
+        targetWorkspaceId: null,
+      }
+    );
+
+    // Same-workspace full URL (even on a different host) navigates in-app
+    assert.deepEqual(
+      resolveWalkthroughHref(
+        "https://charmdec.metareflective.systems/#w=ws_123&tab=canvas&view=summary",
+        "ws_123"
+      ),
+      {
+        inApp: true,
+        hash: "#w=ws_123&tab=canvas&view=summary",
+        targetWorkspaceId: "ws_123",
+      }
+    );
+
+    // Different-workspace external URL or normal web link opens externally
+    assert.deepEqual(
+      resolveWalkthroughHref(
+        "https://charmdec.metareflective.systems/#w=other_ws&tab=canvas",
+        "ws_123"
+      ),
+      { inApp: false }
+    );
+    assert.deepEqual(
+      resolveWalkthroughHref("https://pubmed.ncbi.nlm.nih.gov/41468431/", "ws_123"),
+      { inApp: false }
+    );
+
+    // Relative link builder uses readable slugs and C#/E# labels
+    const current = makeState({
+      workbenchTab: "canvas",
+      canvasActiveViewId: "v_abc",
+      inspectorTarget: { kind: "claim", id: 4 },
+      whatIfMode: true,
+      whatIfEvidenceIds: [2],
+      walkthroughOpen: true,
+    });
+    const built = buildWalkthroughRelativeLink(current, snap);
+    assert.equal(
+      built.hash,
+      "#tab=canvas&view=summary&inspect=claim:C5&wi_e=E3&wi=1"
+    );
+    assert.ok(built.label.includes("Notebook"));
+    assert.ok(built.label.includes("Summary"));
+    assert.ok(built.label.includes("C5"));
+
+    // Active link detection matches regardless of guide=1 drawer state
+    assert.equal(isWalkthroughHashActive(built.hash, current, snap), true);
+    assert.equal(
+      isWalkthroughHashActive("#tab=proofs&pv=disputes", current, snap),
+      false
     );
   });
 });

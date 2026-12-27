@@ -95,6 +95,7 @@ function extractShareableState(state: AppState): ShareableViewState {
     whatIfUndercuts: state.whatIfUndercuts,
     whatIfMode: state.whatIfMode,
     chatDrawerOpen: state.chatDrawerOpen,
+    walkthroughOpen: state.walkthroughOpen,
     showSuperseded: state.showSuperseded,
     canvasActiveViewId: state.canvasActiveViewId,
     proofsView: state.proofsView,
@@ -136,6 +137,7 @@ interface AppState {
   lastLiveEvent: string | null;
   sidebarOpen: boolean;
   chatDrawerOpen: boolean;
+  walkthroughOpen: boolean;
   isCreatingWorkspace: boolean;
 
   // Streaming state
@@ -194,6 +196,10 @@ interface AppState {
   setRepairMode: (mode: RepairMode) => Promise<void>;
   setSidebarOpen: (open: boolean) => void;
   setChatDrawerOpen: (open: boolean) => void;
+  setWalkthroughOpen: (open: boolean) => void;
+  saveWalkthrough: (markdown: string) => Promise<void>;
+  navigateWalkthroughHash: (rawHash: string) => Promise<void>;
+  getShareableState: () => ShareableViewState;
 
   sendMessage: (content: string) => Promise<void>;
   stopStreaming: () => void;
@@ -294,6 +300,7 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
       ? window.localStorage.getItem("charmdec.sidebarOpen") !== "false"
       : true,
   chatDrawerOpen: false,
+  walkthroughOpen: false,
   isCreatingWorkspace: false,
 
   isStreaming: false,
@@ -478,6 +485,7 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
           );
           set({
             ...reconciled.state,
+            ...(reconciled.state.walkthroughOpen ? { sidebarOpen: false } : {}),
             selectedClaimId: reconciled.selectedClaimId,
             selectedEvidenceId: reconciled.selectedEvidenceId,
             highlightSpan: reconciled.highlightSpan,
@@ -595,6 +603,84 @@ export const useWorkspaceStore = create<AppState>()((set, get) => ({
   },
 
   setChatDrawerOpen: (open: boolean) => set({ chatDrawerOpen: open }),
+
+  setWalkthroughOpen: (open: boolean) =>
+    set(s => ({
+      walkthroughOpen: open,
+      sidebarOpen: open ? false : s.sidebarOpen,
+    })),
+
+  saveWalkthrough: async (markdown: string) => {
+    const id = get().activeWorkspaceId;
+    if (!id) return;
+    const snapshot = await apiPut<WorkspaceSnapshot>(
+      `/workspaces/${id}/walkthrough`,
+      { markdown }
+    );
+    set(s => ({
+      snapshot,
+      workspaces: s.workspaces.map(w =>
+        w.id === snapshot.workspace.id ? snapshot.workspace : w
+      ),
+    }));
+  },
+
+  navigateWalkthroughHash: async (rawHash: string) => {
+    const parsed = decodeHashToState(rawHash);
+    if (!parsed) return;
+
+    const currentWorkspaceId = get().activeWorkspaceId;
+    const keepChat = get().chatDrawerOpen;
+
+    if (parsed.workspaceId && parsed.workspaceId !== currentWorkspaceId) {
+      try {
+        const snapshot = await apiGet<WorkspaceSnapshot>(
+          `/workspaces/${parsed.workspaceId}`
+        );
+        const reconciled = reconcileStateWithSnapshot(parsed.state, snapshot);
+        set({
+          activeWorkspaceId: parsed.workspaceId,
+          snapshot,
+          ...reconciled.state,
+          walkthroughOpen: true,
+          chatDrawerOpen: parsed.state.chatDrawerOpen || keepChat,
+          selectedClaimId: reconciled.selectedClaimId,
+          selectedEvidenceId: reconciled.selectedEvidenceId,
+          highlightSpan: reconciled.highlightSpan,
+          inspectorHistory: [],
+          impactHighlightClaimIds: [],
+          shareNotice:
+            reconciled.warnings.length > 0
+              ? reconciled.warnings.join(" ")
+              : null,
+          error: null,
+        });
+        syncBrowserHash(get());
+      } catch {
+        set({ shareNotice: "Linked workspace was not found." });
+      }
+      return;
+    }
+
+    const snap = get().snapshot;
+    if (!snap) return;
+    const reconciled = reconcileStateWithSnapshot(parsed.state, snap);
+    set({
+      ...reconciled.state,
+      walkthroughOpen: true,
+      chatDrawerOpen: parsed.state.chatDrawerOpen || keepChat,
+      selectedClaimId: reconciled.selectedClaimId,
+      selectedEvidenceId: reconciled.selectedEvidenceId,
+      highlightSpan: reconciled.highlightSpan,
+      inspectorHistory: [],
+      impactHighlightClaimIds: [],
+      shareNotice:
+        reconciled.warnings.length > 0 ? reconciled.warnings.join(" ") : null,
+    });
+    syncBrowserHash(get());
+  },
+
+  getShareableState: () => extractShareableState(get()),
 
   addAnnotation: async opts => {
     const id = get().activeWorkspaceId;

@@ -19,6 +19,7 @@ export interface ShareableViewState {
   whatIfUndercuts: HypotheticalUndercut[];
   whatIfMode: boolean;
   chatDrawerOpen: boolean;
+  walkthroughOpen: boolean;
   showSuperseded: boolean;
   // Tab-level view filters
   canvasActiveViewId: string;
@@ -48,6 +49,7 @@ export const DEFAULT_SHAREABLE_VIEW_STATE: ShareableViewStateWithoutWorkspace = 
   whatIfUndercuts: [],
   whatIfMode: false,
   chatDrawerOpen: false,
+  walkthroughOpen: false,
   showSuperseded: false,
   canvasActiveViewId: "all",
   proofsView: "all",
@@ -120,6 +122,7 @@ const KNOWN_HASH_KEYS = new Set([
   "wi_a",
   "wi_u",
   "chat",
+  "guide",
   "sup",
   "view",
   "pv",
@@ -160,15 +163,30 @@ function encodeSortedUniqueInts(ids: number[]): string {
   return unique.join(",");
 }
 
-function parseIntList(raw: string | null): number[] {
+function parseEntityId(raw: string, prefix?: "C" | "E" | "A"): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) {
+    const n = Number(trimmed);
+    return Number.isSafeInteger(n) ? n : null;
+  }
+  if (prefix) {
+    const m = new RegExp(`^${prefix}([1-9]\\d*)$`, "i").exec(trimmed);
+    if (m) {
+      const n = Number(m[1]) - 1;
+      return Number.isSafeInteger(n) && n >= 0 ? n : null;
+    }
+  }
+  return null;
+}
+
+function parseIntList(raw: string | null, prefix?: "C" | "E" | "A"): number[] {
   if (!raw) return [];
   const out: number[] = [];
   const seen = new Set<number>();
   for (const part of raw.split(",")) {
-    const trimmed = part.trim();
-    if (!/^\d+$/.test(trimmed)) continue;
-    const n = Number(trimmed);
-    if (Number.isSafeInteger(n) && !seen.has(n)) {
+    const n = parseEntityId(part, prefix);
+    if (n !== null && !seen.has(n)) {
       seen.add(n);
       out.push(n);
     }
@@ -211,11 +229,12 @@ function parseUndercuts(raw: string | null): HypotheticalUndercut[] {
   for (const part of raw.split(",")) {
     const trimmed = part.trim();
     if (!trimmed) continue;
-    const match = /^(\d+)(?::(\d+))?$/.exec(trimmed);
+    const match = /^(?:(\d+)|[cC]([1-9]\d*))(?::(\d+))?$/.exec(trimmed);
     if (!match) continue;
-    const targetClaimId = Number(match[1]);
-    const targetGroupIdx = match[2] !== undefined ? Number(match[2]) : null;
-    if (!Number.isSafeInteger(targetClaimId)) continue;
+    const targetClaimId =
+      match[1] !== undefined ? Number(match[1]) : Number(match[2]) - 1;
+    const targetGroupIdx = match[3] !== undefined ? Number(match[3]) : null;
+    if (!Number.isSafeInteger(targetClaimId) || targetClaimId < 0) continue;
     if (targetGroupIdx !== null && !Number.isSafeInteger(targetGroupIdx)) continue;
     const key =
       targetGroupIdx === null
@@ -270,24 +289,22 @@ function parseInspectorTarget(raw: string | null): InspectorTarget | null {
 
   switch (kind) {
     case "claim": {
-      if (!/^\d+$/.test(rest)) return null;
-      const id = Number(rest);
-      return Number.isSafeInteger(id) ? { kind: "claim", id } : null;
+      const id = parseEntityId(rest, "C");
+      return id !== null ? { kind: "claim", id } : null;
     }
     case "inference": {
-      if (!/^\d+$/.test(rest)) return null;
-      const claimId = Number(rest);
-      return Number.isSafeInteger(claimId) ? { kind: "inference", claimId } : null;
+      const claimId = parseEntityId(rest, "C");
+      return claimId !== null ? { kind: "inference", claimId } : null;
     }
     case "evidence": {
-      const m = /^(\d+)(?:@(\d+)-(\d+))?$/.exec(rest);
+      const m = /^(?:(\d+)|[eE]([1-9]\d*))(?:@(\d+)-(\d+))?$/.exec(rest);
       if (!m) return null;
-      const id = Number(m[1]);
-      if (!Number.isSafeInteger(id)) return null;
+      const id = m[1] !== undefined ? Number(m[1]) : Number(m[2]) - 1;
+      if (!Number.isSafeInteger(id) || id < 0) return null;
       let span: { startOffset: number; endOffset: number } | null = null;
-      if (m[2] !== undefined && m[3] !== undefined) {
-        const startOffset = Number(m[2]);
-        const endOffset = Number(m[3]);
+      if (m[3] !== undefined && m[4] !== undefined) {
+        const startOffset = Number(m[3]);
+        const endOffset = Number(m[4]);
         if (
           Number.isSafeInteger(startOffset) &&
           Number.isSafeInteger(endOffset) &&
@@ -334,6 +351,7 @@ export function encodeStateToHash(state: ShareableViewState): string {
 
   // Global toggles
   if (state.chatDrawerOpen) pairs.push(["chat", "1"]);
+  if (state.walkthroughOpen) pairs.push(["guide", "1"]);
   if (state.showSuperseded) pairs.push(["sup", "1"]);
 
   // Active-tab-only non-default filters
@@ -408,13 +426,14 @@ export function decodeHashToState(hash: string): ParsedHashState | null {
 
   const inspectorTarget = parseInspectorTarget(params.get("inspect"));
 
-  const whatIfEvidenceIds = parseIntList(params.get("wi_e"));
-  const whatIfClaimIds = parseIntList(params.get("wi_c"));
-  const whatIfAttackIds = parseIntList(params.get("wi_a"));
+  const whatIfEvidenceIds = parseIntList(params.get("wi_e"), "E");
+  const whatIfClaimIds = parseIntList(params.get("wi_c"), "C");
+  const whatIfAttackIds = parseIntList(params.get("wi_a"), "A");
   const whatIfUndercuts = parseUndercuts(params.get("wi_u"));
   const whatIfMode = params.get("wi") === "1";
 
   const chatDrawerOpen = params.get("chat") === "1";
+  const walkthroughOpen = params.get("guide") === "1";
   const showSuperseded = params.get("sup") === "1";
 
   const canvasActiveViewId = params.get("view")?.trim() || "all";
@@ -458,6 +477,7 @@ export function decodeHashToState(hash: string): ParsedHashState | null {
       whatIfUndercuts,
       whatIfMode,
       chatDrawerOpen,
+      walkthroughOpen,
       showSuperseded,
       canvasActiveViewId,
       proofsView,
@@ -484,6 +504,10 @@ export function reconcileStateWithSnapshot(
   const evIds = new Set(snapshot.evidence.map(e => e.id));
   const attackIds = new Set(snapshot.attacks.map(a => a.id));
   const viewIds = new Set(snapshot.views.map(v => v.id));
+  const viewIdBySlug = new Map<string, string>();
+  for (const v of snapshot.views) {
+    if (v.slug) viewIdBySlug.set(v.slug, v.id);
+  }
   const layerIds = new Set(snapshot.promotions.map(p => p.layerId));
 
   let inspectorTarget: InspectorTarget | null = parsed.inspectorTarget;
@@ -542,8 +566,13 @@ export function reconcileStateWithSnapshot(
       }
       case "view": {
         if (!viewIds.has(inspectorTarget.id)) {
-          warnings.push(`Shared notebook view was not found in this workspace.`);
-          inspectorTarget = null;
+          const resolvedId = viewIdBySlug.get(inspectorTarget.id);
+          if (resolvedId) {
+            inspectorTarget = { kind: "view", id: resolvedId };
+          } else {
+            warnings.push(`Shared notebook view was not found in this workspace.`);
+            inspectorTarget = null;
+          }
         }
         break;
       }
@@ -559,8 +588,13 @@ export function reconcileStateWithSnapshot(
 
   let canvasActiveViewId = parsed.canvasActiveViewId;
   if (canvasActiveViewId !== "all" && !viewIds.has(canvasActiveViewId)) {
-    warnings.push(`Shared notebook view filter was not found — showing all views.`);
-    canvasActiveViewId = "all";
+    const resolvedId = viewIdBySlug.get(canvasActiveViewId);
+    if (resolvedId) {
+      canvasActiveViewId = resolvedId;
+    } else {
+      warnings.push(`Shared notebook view filter was not found — showing all views.`);
+      canvasActiveViewId = "all";
+    }
   }
 
   const whatIfEvidenceIds = parsed.whatIfEvidenceIds.filter(id => evIds.has(id));
@@ -593,4 +627,236 @@ export function buildShareUrl(
 ): string {
   const hash = encodeStateToHash(state);
   return `${loc.origin}${loc.pathname}${loc.search}${hash}`;
+}
+
+export type ResolvedWalkthroughHref =
+  | { inApp: true; hash: string; targetWorkspaceId: string | null }
+  | { inApp: false };
+
+/**
+ * Determine whether a link clicked inside the Walkthrough Markdown pane should
+ * navigate CharmDec in-app (without reloading) or open externally.
+ *
+ * Accepts:
+ * - Relative CharmDec hashes: `#tab=canvas&view=summary&inspect=claim:C5`
+ * - Same-workspace full URLs (even across hostnames, e.g. production links opened locally)
+ */
+export function resolveWalkthroughHref(
+  href: string | undefined,
+  activeWorkspaceId: string | null
+): ResolvedWalkthroughHref {
+  const trimmed = (href || "").trim();
+  if (!trimmed) return { inApp: false };
+
+  if (trimmed.startsWith("#")) {
+    const parsed = decodeHashToState(trimmed);
+    if (!parsed) return { inApp: false };
+    return {
+      inApp: true,
+      hash: trimmed,
+      targetWorkspaceId: parsed.workspaceId,
+    };
+  }
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const url = new URL(trimmed);
+      if (!url.hash) return { inApp: false };
+      const parsed = decodeHashToState(url.hash);
+      if (!parsed) return { inApp: false };
+      if (!parsed.workspaceId || parsed.workspaceId === activeWorkspaceId) {
+        return {
+          inApp: true,
+          hash: url.hash,
+          targetWorkspaceId: parsed.workspaceId,
+        };
+      }
+    } catch {
+      return { inApp: false };
+    }
+  }
+
+  return { inApp: false };
+}
+
+/**
+ * Build a readable, workspace-portable relative hash link (`#tab=...`) and
+ * suggested label for inserting into a Markdown walkthrough.
+ */
+export function buildWalkthroughRelativeLink(
+  state: ShareableViewState,
+  snapshot: WorkspaceSnapshot | null
+): { hash: string; label: string } {
+  const pairs: Array<[string, string]> = [];
+  const labelParts: string[] = [];
+
+  const tabLabels: Record<WorkbenchTab, string> = {
+    graph: "Graph",
+    proofs: "Proofs",
+    canvas: "Notebook",
+    eigenius: "Eigenius",
+    claims: "Claims",
+    evidence: "Evidence",
+    scripts: "Scripts",
+  };
+  labelParts.push(tabLabels[state.workbenchTab]);
+
+  if (state.workbenchTab !== "graph") {
+    pairs.push(["tab", state.workbenchTab]);
+  }
+
+  // Active-tab filters (preferring readable view slug over UUID)
+  switch (state.workbenchTab) {
+    case "canvas":
+      if (state.canvasActiveViewId && state.canvasActiveViewId !== "all") {
+        const view = snapshot?.views.find(v => v.id === state.canvasActiveViewId);
+        pairs.push(["view", view?.slug || state.canvasActiveViewId]);
+        if (view?.title) labelParts.push(view.title);
+      }
+      break;
+    case "proofs":
+      if (state.proofsView !== "all") {
+        pairs.push(["pv", state.proofsView]);
+        labelParts.push(
+          state.proofsView === "disputes" ? "Disputes" : "Derivations"
+        );
+      }
+      if (state.proofsShowUnlinked) pairs.push(["unlinked", "1"]);
+      break;
+    case "claims":
+      if (state.claimsKindFilter !== "all") {
+        pairs.push(["kind", state.claimsKindFilter]);
+        labelParts.push(state.claimsKindFilter);
+      }
+      if (state.claimsStatusFilter !== "all") {
+        pairs.push(["status", state.claimsStatusFilter]);
+        labelParts.push(state.claimsStatusFilter);
+      }
+      break;
+    case "evidence":
+      if (state.evidenceShowNonValid) pairs.push(["nonvalid", "1"]);
+      break;
+    case "graph":
+      if (state.graphShowFailedEv) pairs.push(["failed_ev", "1"]);
+      if (!state.graphShowViewsCol) pairs.push(["views", "0"]);
+      if (!state.graphShowEigeniusCol) pairs.push(["eigenius", "0"]);
+      if (!state.graphShowAttacks) {
+        pairs.push(["attacks", "0"]);
+      } else if (state.graphFocusAttacksOnly) {
+        pairs.push(["attacks_only", "1"]);
+        labelParts.push("Attacks");
+      }
+      break;
+    case "eigenius":
+    case "scripts":
+      break;
+  }
+
+  // Inspector target using readable C#/E# labels & view slugs
+  if (state.inspectorTarget) {
+    switch (state.inspectorTarget.kind) {
+      case "claim":
+        pairs.push(["inspect", `claim:C${state.inspectorTarget.id + 1}`]);
+        labelParts.push(`C${state.inspectorTarget.id + 1}`);
+        break;
+      case "inference":
+        pairs.push(["inspect", `inference:C${state.inspectorTarget.claimId + 1}`]);
+        labelParts.push(`Inference C${state.inspectorTarget.claimId + 1}`);
+        break;
+      case "evidence": {
+        const sp = state.inspectorTarget.span;
+        const base = `evidence:E${state.inspectorTarget.id + 1}`;
+        pairs.push([
+          "inspect",
+          sp ? `${base}@${sp.startOffset}-${sp.endOffset}` : base,
+        ]);
+        labelParts.push(`E${state.inspectorTarget.id + 1}`);
+        break;
+      }
+      case "view": {
+        const targetView = snapshot?.views.find(
+          v =>
+            state.inspectorTarget?.kind === "view" &&
+            v.id === state.inspectorTarget.id
+        );
+        pairs.push(["inspect", `view:${targetView?.slug || state.inspectorTarget.id}`]);
+        if (targetView?.title) labelParts.push(targetView.title);
+        break;
+      }
+      case "eigenius":
+        pairs.push(["inspect", `eigenius:${state.inspectorTarget.layerId}`]);
+        labelParts.push(`Layer ${state.inspectorTarget.layerId.slice(0, 8)}`);
+        break;
+    }
+  }
+
+  // What-If state using E#/C#/A# labels
+  const wiTokens: string[] = [];
+  if (state.whatIfEvidenceIds.length > 0) {
+    const sorted = Array.from(new Set(state.whatIfEvidenceIds)).sort((a, b) => a - b);
+    const val = sorted.map(id => `E${id + 1}`).join(",");
+    pairs.push(["wi_e", val]);
+    wiTokens.push(val);
+  }
+  if (state.whatIfClaimIds.length > 0) {
+    const sorted = Array.from(new Set(state.whatIfClaimIds)).sort((a, b) => a - b);
+    const val = sorted.map(id => `C${id + 1}`).join(",");
+    pairs.push(["wi_c", val]);
+    wiTokens.push(val);
+  }
+  if (state.whatIfAttackIds.length > 0) {
+    const sorted = Array.from(new Set(state.whatIfAttackIds)).sort((a, b) => a - b);
+    const val = sorted.map(id => `A${id + 1}`).join(",");
+    pairs.push(["wi_a", val]);
+    wiTokens.push(val);
+  }
+  if (state.whatIfUndercuts.length > 0) {
+    const val = state.whatIfUndercuts
+      .map(u =>
+        u.targetGroupIdx === null
+          ? `C${u.targetClaimId + 1}`
+          : `C${u.targetClaimId + 1}:${u.targetGroupIdx}`
+      )
+      .join(",");
+    pairs.push(["wi_u", val]);
+    wiTokens.push(`undercut ${val}`);
+  }
+  if (state.whatIfMode) {
+    pairs.push(["wi", "1"]);
+    labelParts.push(
+      wiTokens.length > 0 ? `What-If (${wiTokens.join(", ")})` : "What-If"
+    );
+  }
+
+  if (state.showSuperseded) pairs.push(["sup", "1"]);
+
+  const hash = pairs.length > 0 ? serializePairs(pairs) : "#tab=graph";
+  return { hash, label: labelParts.join(" · ") };
+}
+
+/**
+ * Check whether a walkthrough hash matches the user's current view state
+ * (ignoring drawer open/close flags so the active link stays highlighted).
+ */
+export function isWalkthroughHashActive(
+  linkHash: string,
+  currentState: ShareableViewState,
+  snapshot: WorkspaceSnapshot | null
+): boolean {
+  if (!snapshot || !currentState.activeWorkspaceId) return false;
+  const parsed = decodeHashToState(linkHash);
+  if (!parsed) return false;
+  const reconciled = reconcileStateWithSnapshot(parsed.state, snapshot);
+  const linkCanonical = encodeStateToHash({
+    ...reconciled.state,
+    activeWorkspaceId: currentState.activeWorkspaceId,
+    walkthroughOpen: false,
+    chatDrawerOpen: false,
+  });
+  const currentCanonical = encodeStateToHash({
+    ...currentState,
+    walkthroughOpen: false,
+    chatDrawerOpen: false,
+  });
+  return linkCanonical === currentCanonical;
 }

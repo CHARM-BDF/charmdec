@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import Sidebar from "./components/Sidebar.tsx";
+import WalkthroughPane from "./components/WalkthroughPane.tsx";
 import ChatPane from "./components/ChatPane.tsx";
 import WorkbenchPane from "./components/WorkbenchPane.tsx";
 import InspectorDrawer from "./components/InspectorDrawer.tsx";
@@ -13,6 +14,7 @@ export default function App() {
   const theme = useWorkspaceStore(s => s.settings?.theme ?? "system");
   const sidebarOpen = useWorkspaceStore(s => s.sidebarOpen);
   const setSidebarOpen = useWorkspaceStore(s => s.setSidebarOpen);
+  const walkthroughOpen = useWorkspaceStore(s => s.walkthroughOpen);
   const chatDrawerOpen = useWorkspaceStore(s => s.chatDrawerOpen);
   const inspectorOpen = useWorkspaceStore(s => s.inspectorTarget !== null);
 
@@ -57,6 +59,7 @@ export default function App() {
   return (
     <div className="h-screen w-screen flex overflow-hidden bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100">
       {sidebarOpen && <Sidebar />}
+      {walkthroughOpen && <WalkthroughPane />}
       <main className="flex-1 flex min-w-0 overflow-hidden">
         <WorkbenchPane />
         {inspectorOpen && <InspectorDrawer />}
