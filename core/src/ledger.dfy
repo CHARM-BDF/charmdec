@@ -906,7 +906,7 @@ method recomputeClaims(evidence: seq<EvidenceRecord>, claims: seq<ClaimRecord>) 
     var localSt := i_t4;
     var i_t5 := allPremiseGroupsWellFormed(c.premiseGroups, i, |out|);
     var ordered := i_t5;
-    var i_branch1: bool := *;
+    var i_branch1: bool;
     if (ordered && (|c.premiseGroups| > 0)) {
       var i_t6 := hasHealthyPremiseGroup(out, c.premiseGroups, i);
       i_branch1 := !(i_t6);
@@ -914,7 +914,7 @@ method recomputeClaims(evidence: seq<EvidenceRecord>, claims: seq<ClaimRecord>) 
       i_branch1 := false;
     }
     var brokenP := i_branch1;
-    var i_branch2: bool := *;
+    var i_branch2: bool;
     if ((ordered && (|c.premiseGroups| > 0)) && !(brokenP)) {
       var i_t7 := hasCertifiedPremiseGroup(out, c.premiseGroups, i);
       i_branch2 := !(i_t7);
