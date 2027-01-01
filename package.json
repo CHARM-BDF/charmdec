@@ -27,8 +27,8 @@
     "verify:all": "npm run verify:dafny && npm run verify:quint:emit && npm run verify:quint:sim && npm run verify:quint:tlc && npm run test:core && npm run test:mbt && npm run typecheck:server && npm run test:server && npm run build:web"
   },
   "devDependencies": {
-    "lemmascript": "^0.6.18",
-    "lemmascript-quint": "^0.1.2",
+    "lemmascript": "^0.6.28",
+    "lemmascript-quint": "^0.3.0",
     "tsx": "^4.19.2"
   }
 }
